@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process');
 
 const quote = (value) => `'${value.replaceAll("'", "''")}'`;
 
-function runInstaller({ type = 'exe', corrupt = false, exitCode = 0, installed = false, scope = '', downloadOnly = false } = {}) {
+function runInstaller({ type = 'exe', corrupt = false, exitCode = 0, installed = false, downloadOnly = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-assethive-test-'));
   const callPath = path.join(root, 'installer-call.json');
   const installerName = type === 'exe' ? 'AssetHive-2.2.1-setup-win64.exe' : 'AssetHive-2.2.1-Windows.msi';
@@ -30,7 +30,7 @@ function Invoke-WebRequest {
 }
 function Get-ItemProperty {
   param($Path, $ErrorAction)
-  ${installed ? `if ($Path.StartsWith('${scope === 'All users' ? 'HKLM' : 'HKCU'}:')) { [pscustomobject]@{ DisplayName = 'AssetHive 2.2.0${scope ? ' (' + scope + ')' : ''}'; Publisher = 'BlackBlade Studio'; InstallLocation = 'D:\\Artist Tools\\AssetHive' } }` : ''}
+  ${installed ? `if ($Path.StartsWith('HKCU:')) { [pscustomobject]@{ DisplayName = 'AssetHive 2.2.0'; Publisher = 'BlackBlade Studio'; InstallLocation = 'D:\\Artist Tools\\AssetHive' } }` : ''}
 }
 function Start-Process {
   param($FilePath, $ArgumentList, $WindowStyle, [switch]$Wait, [switch]$PassThru)
@@ -60,15 +60,6 @@ test('preserves the existing Inno installation directory', () => {
   const result = runInstaller({ installed: true });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.call.Arguments.includes('/DIR="D:\\Artist Tools\\AssetHive"'));
-});
-
-test('preserves directory and install scope with Inno duplicate-install labels', () => {
-  for (const scope of ['Current user','All users']) {
-    const result=runInstaller({installed:true,scope});
-    assert.equal(result.status,0,result.stderr);
-    assert.ok(result.call.Arguments.includes('/DIR="D:\\Artist Tools\\AssetHive"'));
-    assert.ok(result.call.Arguments.includes(scope==='All users'?'/ALLUSERS':'/CURRENTUSER'));
-  }
 });
 
 test('retains MSI support and accepts restart-required results', () => {

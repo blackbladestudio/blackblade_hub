@@ -40,7 +40,7 @@ async function queryInstallations(): Promise<InstalledAssetHive[]> {
     Get-ItemProperty 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue
     Get-ItemProperty 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue
     Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue
-  ) | Where-Object { $_.DisplayName -match '^${ASSETHIVE_PRODUCT_NAME}( \\d+\\.\\d+\\.\\d+)?( \\((Current user|All users)\\))?$' -and $_.Publisher -eq '${ASSETHIVE_PUBLISHER}' };
+  ) | Where-Object { $_.DisplayName -match '^${ASSETHIVE_PRODUCT_NAME}( \\d+\\.\\d+\\.\\d+)?$' -and $_.Publisher -eq '${ASSETHIVE_PUBLISHER}' };
   [Console]::Out.Write((ConvertTo-Json -InputObject @($items | Select-Object DisplayVersion, InstallLocation, DisplayIcon) -Compress))`;
   try {
     const { stdout } = await execFileAsync(

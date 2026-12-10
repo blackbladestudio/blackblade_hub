@@ -88,7 +88,7 @@ try {
     $userInstall = Get-ItemProperty "HKCU:\$innoKey" -ErrorAction SilentlyContinue
     $machineInstall = Get-ItemProperty "HKLM:\$innoKey" -ErrorAction SilentlyContinue
     $previous = if ($userInstall) { $userInstall } else { $machineInstall }
-    if ($previous -and $previous.DisplayName -match '^AssetHive( \d+\.\d+\.\d+)?( \((Current user|All users)\))?$' -and $previous.Publisher -eq "BlackBlade Studio" -and $previous.InstallLocation -match '^[a-zA-Z]:\\' -and $previous.InstallLocation -notmatch '["\r\n]') {
+    if ($previous -and $previous.DisplayName -match '^AssetHive( \d+\.\d+\.\d+)?$' -and $previous.Publisher -eq "BlackBlade Studio" -and $previous.InstallLocation -match '^[a-zA-Z]:\\' -and $previous.InstallLocation -notmatch '["\r\n]') {
       $mode = if ($userInstall) { "/CURRENTUSER" } else { "/ALLUSERS" }
       $arguments += " $mode /DIR=`"$($previous.InstallLocation)`""
     } else {
