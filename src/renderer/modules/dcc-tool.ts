@@ -9,7 +9,6 @@ function createCard(tool: DccTool, template: HTMLTemplateElement) {
   const message = card.querySelector<HTMLElement>('.dcc-message')!;
   const progress = card.querySelector('progress')!;
   const install = card.querySelector<HTMLButtonElement>('.dcc-install')!;
-  const repo = `https://github.com/${tool.repository}`;
   let status: DccToolStatus | undefined;
   let installing = false;
 
@@ -17,21 +16,11 @@ function createCard(tool: DccTool, template: HTMLTemplateElement) {
   card.querySelector('.dcc-mark')!.textContent = tool.host[0];
   card.querySelector('.dcc-description')!.textContent = tool.description;
   card.querySelector('.dcc-requirements')!.textContent = tool.requirements;
-  card.querySelector('.dcc-repository')!.addEventListener('click', () => open(repo));
-  card.querySelector('.dcc-release')!.addEventListener('click', () => open(repo + '/releases/latest'));
-
-  async function open(url: string): Promise<void> {
-    try {
-      if (await window.studioHub.openUrl(url)) return;
-    } catch {
-      // 与主进程通信失败时也提示用户。
-    }
-    toast('无法打开 GitHub，请稍后重试');
-  }
 
   function render(): void {
     local.textContent = status?.installedVersion ? 'v' + status.installedVersion : status ? '未安装' : '未知';
     latest.textContent = status?.latestVersion ? 'v' + status.latestVersion : '不可用';
+    latest.classList.toggle('error', !status?.latestVersion);
     install.disabled = !status?.action;
     if (status?.action) {
       install.textContent = `${DCC_ACTIONS[status.action]} · ${dccDownloadSize(status.downloadBytes)}`;

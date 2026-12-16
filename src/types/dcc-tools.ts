@@ -5,7 +5,6 @@ export const DCC_TOOLS = [
     host: 'Maya',
     requirements: 'Maya 2022+ · Windows',
     description: '动画、相机、布料和毛发导出工具',
-    repository: 'blackbladestudio/ZionDCCTools',
     afterInstall: '安装完成。重启 Maya 后，在顶部菜单打开 ZionTools。',
   },
 ] as const;

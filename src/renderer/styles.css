@@ -729,21 +729,16 @@ button.pipeline-card .pipeline-card-name, button.pipeline-card .pipeline-card-de
 }
 .dcc-name { font-size: 19px; overflow-wrap: anywhere; }
 .dcc-requirements, .dcc-versions dt { color: #86a3bd; font-size: 12px; }
-.dcc-repository {
-  margin-left: auto; font: inherit; font-size: 13px; background: none; color: var(--muted);
-  border: 0; cursor: pointer; white-space: nowrap;
-}
-.dcc-repository:hover { color: var(--blue); }
+.dcc-source { margin-left: auto; font-size: 12px; color: #86a3bd; text-align: right; }
 .dcc-description, .dcc-message { font-size: 13px; line-height: 1.6; color: #acc0d4; overflow-wrap: anywhere; }
 .dcc-versions { display: grid; grid-template-columns: 1fr 1fr; padding: 12px 0; border-block: 1px solid var(--border); }
 .dcc-versions > div + div { padding-left: 18px; border-left: 1px solid var(--border); }
 .dcc-versions dd { margin-top: 3px; font-size: 16px; font-weight: 600; }
 .dcc-latest { color: var(--green); }
 .dcc-message:empty { display: none; }
-.dcc-message.error { color: #ff9485; }
+.dcc-message.error, .dcc-latest.error { color: #ff9485; }
 .dcc-card progress { width: 100%; height: 5px; accent-color: var(--green); }
 .dcc-actions { margin-top: auto; }
-.dcc-actions .page-back { color: var(--text); }
 #dcc-page button:disabled { cursor: default; opacity: .6; }
 .dcc-install:disabled { color: var(--text); background: var(--border); }
 

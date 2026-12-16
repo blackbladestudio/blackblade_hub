@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,20 +6,10 @@ import { promisify } from 'node:util';
 import type { DccTool } from '../../types/dcc-tools';
 import type { DccToolStatus } from '../../types/ipc';
 import { compareVersions } from './assethive';
-import { downloadDccAsset, githubJson, type DccAsset } from './dcc-github';
+import { downloadDccAsset, getDccInstaller, getDccRelease, type DccRelease } from './dcc-distribution';
 
-// 固定审核过的安装脚本，避免将私有仓库脚本打包到公开 Hub，或直接运行远端分支上的新代码。
-const INSTALLER_COMMIT = '6190a63b355a6bd3029a85d0b13fc93b1cb90fbe';
-const INSTALLER_SHA256 = '9b6fbf6b58491bb73ac8873d52b7784bafefd5acd1377def160848996ff16ec9';
 const VERSION = /^\d+\.\d+\.\d+$/;
 const execFileAsync = promisify(execFile);
-
-interface Release {
-  tag_name: string;
-  draft: boolean;
-  prerelease: boolean;
-  assets: DccAsset[];
-}
 
 export interface DccPaths {
   root: string;
@@ -47,28 +36,25 @@ export function readInstallation({ root, maya }: DccPaths) {
   return { version, registered, legacy, damaged: !registered && (existsSync(core) || existsSync(mod)) };
 }
 
-export function selectDccRelease(release: Release, local: ReturnType<typeof readInstallation>) {
-  const version = release.tag_name?.replace(/^v/i, '');
-  if (!VERSION.test(version) || release.draft || release.prerelease || !Array.isArray(release.assets)) {
+export function selectDccRelease(release: DccRelease, local: ReturnType<typeof readInstallation>) {
+  const { version, legacyVersion, assets } = release;
+  if (release.product !== 'ZionDCCTools' || release.dcc !== 'Maya' || release.draft || release.prerelease ||
+      typeof version !== 'string' || !VERSION.test(version) || typeof legacyVersion !== 'string' ||
+      !VERSION.test(legacyVersion) || !Array.isArray(assets) || assets.length !== 2) {
     throw new Error('未找到有效的正式发布版本');
   }
-  const files: DccAsset[] = [];
-  function addPair(zip: string): void {
-    for (const name of [zip, zip + '.sha256']) {
-      const matches = release.assets.filter(asset => asset?.name === name);
-      const asset = matches[0];
-      if (matches.length !== 1 || !Number.isSafeInteger(asset.id) || asset.id <= 0 ||
-          !Number.isSafeInteger(asset.size) || asset.size <= 0) {
-        throw new Error(`发布文件缺失或无效：${name}`);
-      }
-      files.push(asset);
+  function required(name: string) {
+    const asset = assets.find(item => item?.name === name);
+    if (!asset || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
+        typeof asset.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(asset.sha256)) {
+      throw new Error(`发布文件缺失或无效：${name}`);
     }
+    return asset;
   }
-  addPair(`ZionDCCTools-Maya-${version}-win64.zip`);
-  const legacy = release.assets.filter(asset => /^ZionDCCTools-Maya-LegacyHH-\d+\.\d+\.\d+-win64\.zip$/.test(asset?.name));
-  if (legacy.length > 1) throw new Error('发布包中包含多个 LegacyHH 版本');
-  const includesLegacy = !local.legacy && legacy.length === 1;
-  if (includesLegacy) addPair(legacy[0].name);
+  const core = required(`ZionDCCTools-Maya-${version}-win64.zip`);
+  const legacy = required(`ZionDCCTools-Maya-LegacyHH-${legacyVersion}-win64.zip`);
+  const includesLegacy = !local.legacy;
+  const files = includesLegacy ? [core, legacy] : [core];
 
   const order = local.version ? compareVersions(version, local.version) : 1;
   let action: DccToolStatus['action'] = null;
@@ -88,7 +74,7 @@ export type DccPlan = ReturnType<typeof selectDccRelease>;
 export async function checkDccTool(tool: DccTool, paths: DccPaths): Promise<DccPlan> {
   const local = readInstallation(paths);
   try {
-    const release = await githubJson(`repos/${tool.repository}/releases/latest`);
+    const release = await getDccRelease(tool);
     return selectDccRelease(release, local);
   } catch (error) {
     return {
@@ -101,34 +87,26 @@ export async function checkDccTool(tool: DccTool, paths: DccPaths): Promise<DccP
   }
 }
 
-export async function getDccInstaller(repository: string): Promise<Buffer> {
-  const file = await githubJson(`repos/${repository}/contents/hub/install_zion_dcc_tools.ps1?ref=${INSTALLER_COMMIT}`);
-  const script = Buffer.from(file.content, 'base64');
-  if (createHash('sha256').update(script).digest('hex') !== INSTALLER_SHA256) {
-    throw new Error('安装脚本校验失败');
-  }
-  return script;
-}
-
 export async function installDccTool(
   tool: DccTool, paths: DccPaths, plan: DccPlan, progress: (label: string, percent: number) => void,
 ): Promise<void> {
   const { status, files } = plan;
   const local = readInstallation(paths);
-  if (!status.action || !status.latestVersion || local.version !== status.installedVersion) {
+  if (!status.action || !status.latestVersion || local.version !== status.installedVersion ||
+      status.includesLegacy !== !local.legacy) {
     throw new Error('本机安装状态已变化，请刷新后重试');
   }
   const dir = await mkdtemp(path.join(paths.temp, 'hub-dcc-'));
   try {
     progress('正在验证安装程序', 0);
     const script = path.join(dir, 'install.ps1');
-    await writeFile(script, await getDccInstaller(tool.repository));
-    // 使用已确认版本的固定附件 ID 与离线安装参数，避免确认后 latest 发生变化。
+    await writeFile(script, await getDccInstaller(tool, status.latestVersion));
+    // 只下载确认时的版本，使用对应的签名清单校验，避免安装期间版本发生变化。
     await writeFile(path.join(dir, 'release.json'), JSON.stringify({ version: status.latestVersion }));
     let received = 0;
     let last = -1;
     for (const file of files) {
-      await downloadDccAsset(tool.repository, file, path.join(dir, file.name), count => {
+      await downloadDccAsset(tool, status.latestVersion, file, path.join(dir, file.name), count => {
         received += count;
         const percent = Math.floor(90 * received / status.downloadBytes);
         if (percent === last) return;
