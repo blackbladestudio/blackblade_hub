@@ -83,7 +83,13 @@ export async function getDccInstaller(tool: DccTool, version: string): Promise<B
   if (createHash('sha256').update(script).digest('hex') !== sources[tool.id].installerSha256) {
     throw new Error('安装脚本校验失败');
   }
-  return script;
+  // 注册脚本用批处理写 .mod，随后按 UTF-8 读取。只在此子进程切换代码页，
+  // 并分别校验内网原件和实际执行的临时副本，避免中文路径被写成系统默认编码。
+  const utf8 = Buffer.from(script.toString('utf8').replace('/d /c `"', '/d /c `"chcp 65001 >nul & '));
+  if (createHash('sha256').update(utf8).digest('hex') !== sources[tool.id].utf8InstallerSha256) {
+    throw new Error('安装脚本 UTF-8 兼容处理校验失败');
+  }
+  return utf8;
 }
 
 export async function downloadDccAsset(

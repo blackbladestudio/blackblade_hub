@@ -1,5 +1,5 @@
 import { DCC_ACTIONS, DCC_TOOLS, dccDownloadSize, type DccTool } from '../../types/dcc-tools';
-import type { DccToolStatus } from '../../types/ipc';
+import type { DccDirectoryChoice, DccToolView } from '../../types/ipc';
 import { toast } from '../utils';
 
 function createCard(tool: DccTool, template: HTMLTemplateElement) {
@@ -9,46 +9,74 @@ function createCard(tool: DccTool, template: HTMLTemplateElement) {
   const message = card.querySelector<HTMLElement>('.dcc-message')!;
   const progress = card.querySelector('progress')!;
   const install = card.querySelector<HTMLButtonElement>('.dcc-install')!;
-  let status: DccToolStatus | undefined;
-  let installing = false;
+  const directory = card.querySelector<HTMLElement>('.dcc-path')!;
+  const browse = card.querySelector<HTMLButtonElement>('.dcc-browse')!;
+  const reset = card.querySelector<HTMLButtonElement>('.dcc-default')!;
+  const undo = card.querySelector<HTMLButtonElement>('.dcc-current')!;
+  let status: DccToolView | undefined;
+  let busy = false;
 
   card.querySelector('.dcc-name')!.textContent = tool.name;
   card.querySelector('.dcc-mark')!.textContent = tool.host[0];
   card.querySelector('.dcc-description')!.textContent = tool.description;
   card.querySelector('.dcc-requirements')!.textContent = tool.requirements;
 
+  function setBusy(value: boolean): void {
+    busy = value;
+    browse.disabled = reset.disabled = undo.disabled = value;
+    install.disabled = value || !status?.action;
+  }
+
   function render(): void {
+    const changed = status && status.installDir !== status.currentDir;
+    const switching = changed && status?.installedVersion;
+    directory.textContent = status?.installDir ?? '未能读取安装位置';
+    reset.hidden = !status || status.installDir.toLowerCase() === status.defaultDir.toLowerCase();
+    undo.hidden = !status || !changed || status.currentDir === status.defaultDir;
     local.textContent = status?.installedVersion ? 'v' + status.installedVersion : status ? '未安装' : '未知';
     latest.textContent = status?.latestVersion ? 'v' + status.latestVersion : '不可用';
     latest.classList.toggle('error', !status?.latestVersion);
-    install.disabled = !status?.action;
     if (status?.action) {
-      install.textContent = `${DCC_ACTIONS[status.action]} · ${dccDownloadSize(status.downloadBytes)}`;
+      const action = switching ? '安装到新位置' : DCC_ACTIONS[status.action];
+      install.textContent = `${action} · ${dccDownloadSize(status.downloadBytes)}`;
     } else {
       install.textContent = status?.latestVersion ? '无需更新' : '暂不可用';
     }
     message.classList.toggle('error', !status || !!status.error);
     message.textContent = !status ? '版本检查失败，请刷新重试。'
-      : status.error || (status.includesLegacy && status.action ? '本次下载包含 LegacyHH 资源包。' : '');
+      : status.error || (switching ? '确认后会切换 Maya 注册位置，旧文件将保留。'
+        : status.includesLegacy && status.action ? '本次下载包含 LegacyHH 资源包。' : '');
   }
 
-  async function refresh(): Promise<void> {
-    if (installing) return;
-    install.disabled = true;
-    install.textContent = '检查中…';
-    status = await window.studioHub.getDccToolStatus(tool.id).catch(() => undefined);
-    render();
+  async function refresh(choice?: DccDirectoryChoice): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    install.textContent = choice === 'browse' ? '选择位置…' : '检查中…';
+    try {
+      status = await window.studioHub.getDccToolStatus(tool.id, choice);
+      render();
+    } catch (error) {
+      if (!choice) status = undefined;
+      render();
+      message.classList.add('error');
+      message.textContent = error instanceof Error ? error.message.replace(/^.*?Error: /, '') : '读取安装位置失败。';
+    } finally {
+      setBusy(false);
+    }
   }
+
+  browse.addEventListener('click', () => void refresh('browse'));
+  reset.addEventListener('click', () => void refresh('default'));
+  undo.addEventListener('click', () => void refresh('current'));
 
   install.addEventListener('click', async () => {
-    if (installing || !status?.action || !status.latestVersion) return;
-    installing = true;
-    install.disabled = true;
+    if (busy || !status?.action || !status.latestVersion) return;
+    setBusy(true);
     try {
-      const result = await window.studioHub.installDccTool(tool.id, status.latestVersion);
+      const result = await window.studioHub.installDccTool(tool.id, status.latestVersion, status.installDir);
       if (!result) return;
       if (!result.success) throw new Error(result.error || '安装失败，请重试。');
-      status = { ...status, installedVersion: status.latestVersion, action: null };
+      status = { ...status, installedVersion: status.latestVersion, currentDir: status.installDir, action: null };
       render();
       message.textContent = tool.afterInstall;
       toast(`${tool.name} v${status.installedVersion} 安装完成`);
@@ -56,9 +84,8 @@ function createCard(tool: DccTool, template: HTMLTemplateElement) {
       message.classList.add('error');
       message.textContent = error instanceof Error ? error.message : '安装失败，请刷新后重试。';
     } finally {
-      installing = false;
       progress.hidden = true;
-      install.disabled = !status.action;
+      setBusy(false);
     }
   });
 

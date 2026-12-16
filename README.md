@@ -144,7 +144,9 @@ npm run dev          # 编译 + 启动 Electron
 连接工作室内网或 VPN 后，在 **Toolbox → DCC Tool** 中按软件或工具名搜索。当前提供 Windows Maya 2022+ 的 **ZionDCCTools**。进入目录或点击「刷新版本」时，Hub 会检查本机注册信息并读取内网最新正式版，无需登录 GitHub 或配置令牌。安装、更新或修复都需要在确认框中单独确认。
 
 - 如果最新版本显示「不可用」，请检查内网或 VPN 连接后点击「刷新版本」。离线时仍可查看本机版本。
-- 安装前保存工作并关闭 Maya。核心包安装到 `%LOCALAPPDATA%\BlackBlade\ZionDCCTools\Maya`，首次安装可能包含 LegacyHH。检测到已有的 LegacyHH 后，日常更新跳过该资源包。
+- 安装前保存工作并关闭 Maya。新安装默认使用 `BlackBladeHub.exe` 所在目录下的 `ZionDCCTools`。点击「更改…」选择其他本地文件夹，Hub 会自动补上 `ZionDCCTools` 子目录。以卡片上显示的完整路径为准。若 Hub 目录无写入权限，请选择可写的文件夹。
+- 核心包、首次下载的 LegacyHH 和临时下载文件都使用所选位置。后续更新沿用安装位置，已有的 LegacyHH 不会重复下载。Hub 升级或卸载会保留工具目录。
+- 旧版安装在 `%LOCALAPPDATA%\BlackBlade\ZionDCCTools` 的工具仍可原地更新。选择「恢复默认」或「更改…」后，点击「安装到新位置」并确认才会改装。Hub 会重新注册 Maya 模块并保留旧文件。确认新位置正常后再自行清理旧副本。
 - Hub 验证发布清单的签名，按确认时的版本下载文件，核对安装包大小及 SHA-256 并校验官方安装脚本。离线安装程序会写入文档目录中的 `maya\modules\ZionTools.mod`，清理冲突的旧注册并调整 Maya 启动脚本偏好。重启 Maya 后从 **ZionTools** 菜单使用。收藏、热键等用户数据位于 `maya\ZionTools_UserData`。
 
 #### 发布 Maya 工具内网版本
@@ -152,7 +154,7 @@ npm run dev          # 编译 + 启动 Electron
 1. 发布者从私有正式版取出 `release.json`、核心和 LegacyHH 的 ZIP 及配套 `.sha256`，从对应提交取出 `install_zion_dcc_tools.ps1`。核对来源和发布附件摘要，将六个文件放在仓库外的同一目录。完整包、脚本和私钥仅供内部使用，禁止提交到公开仓库或附到 Hub Release。
 2. 在持有发布密钥的 Windows 账户下用 PowerShell 7.2+ 运行 `./scripts/sign-dcc-release.ps1 -ReleaseDir <目录>`。脚本校验完整包并使用当前用户的 Windows CNG 密钥签署原始清单，生成 `latest.json`。Hub 信任的公钥、脚本摘要和内网目录前缀见 `src/main/services/dcc-maya.json`。
 3. 将六个原始文件上传到工作室 MinIO 对应前缀下的 `v<版本号>/` 新目录。回读确认摘要一致后，最后上传前缀下的 `latest.json`。保留旧版本目录，确保已确认的下载可完成。使用 Hub 刷新验证最新版本。
-4. 常规工具升级无需重新发布 Hub。更换安装脚本或签名密钥时，须先审核并更新 Hub 中的脚本摘要或公钥，发布兼容的客户端后再切换内网版本。
+4. 常规工具升级无需重新发布 Hub。更换安装脚本时需要审核原始脚本和用于中文路径的 UTF-8 临时副本，分别更新 `installerSha256` 和 `utf8InstallerSha256`。脚本或签名密钥变更时先发布兼容的客户端，再切换内网版本。
 
 ### 仅编译（不启动）
 

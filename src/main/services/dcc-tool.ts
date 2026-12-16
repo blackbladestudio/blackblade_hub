@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DccTool } from '../../types/dcc-tools';
 import type { DccToolStatus } from '../../types/ipc';
 import { compareVersions } from './assethive';
 import { downloadDccAsset, getDccInstaller, getDccRelease, type DccRelease } from './dcc-distribution';
+import { checkDccDestination, relinkLegacy } from './dcc-directories';
 
 const VERSION = /^\d+\.\d+\.\d+$/;
 const execFileAsync = promisify(execFile);
@@ -14,14 +15,15 @@ const execFileAsync = promisify(execFile);
 export interface DccPaths {
   root: string;
   maya: string;
-  temp: string;
+  previousRoot?: string;
 }
 
-export function readInstallation({ root, maya }: DccPaths) {
+export function readInstallation({ root, maya, previousRoot }: DccPaths) {
   const core = path.join(root, 'Maya');
   const mod = path.join(maya, 'modules', 'ZionTools.mod');
-  const legacy = [path.join(root, 'LegacyHH'), path.join(maya, 'ZionTools_UserData', 'LegacyHH')]
-    .find(dir => existsSync(path.join(dir, 'files', 'deploy', 'database.db')));
+  const libraries = [path.join(root, 'LegacyHH')];
+  if (!previousRoot) libraries.push(path.join(maya, 'ZionTools_UserData', 'LegacyHH'));
+  const legacy = libraries.find(dir => existsSync(path.join(dir, 'files', 'deploy', 'database.db')));
   let version: string | null = null;
   let registered = false;
   if (existsSync(path.join(core, 'VERSION'))) {
@@ -33,7 +35,7 @@ export function readInstallation({ root, maya }: DccPaths) {
     registered = line?.[1] === version &&
       path.normalize(line[2].trim()).toLowerCase() === path.join(core, 'ZionTools').toLowerCase();
   }
-  return { version, registered, legacy, damaged: !registered && (existsSync(core) || existsSync(mod)) };
+  return { version, registered, legacy, damaged: !registered && (existsSync(core) || (!previousRoot && existsSync(mod))) };
 }
 
 export function selectDccRelease(release: DccRelease, local: ReturnType<typeof readInstallation>) {
@@ -96,7 +98,16 @@ export async function installDccTool(
       status.includesLegacy !== !local.legacy) {
     throw new Error('本机安装状态已变化，请刷新后重试');
   }
-  const dir = await mkdtemp(path.join(paths.temp, 'hub-dcc-'));
+  // 下载包和解压目录都跟随所选磁盘，写入失败时不回退到系统盘。
+  checkDccDestination(paths.root, status.includesLegacy);
+  const created = !existsSync(paths.root);
+  let dir: string;
+  try {
+    await mkdir(paths.root, { recursive: true });
+    dir = await mkdtemp(path.join(paths.root, '.hub-dcc-'));
+  } catch {
+    throw new Error('无法写入安装位置，请点击「更改」选择有写入权限的目录。');
+  }
   try {
     progress('正在验证安装程序', 0);
     const script = path.join(dir, 'install.ps1');
@@ -115,9 +126,11 @@ export async function installDccTool(
       });
     }
     progress('正在校验、解压并注册 Maya 模块', 92);
+    checkDccDestination(paths.root, status.includesLegacy);
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-      '-LocalReleaseDir', dir, '-InstallRoot', path.join(paths.root, 'Maya')];
-    if (local.legacy) args.push('-LegacyInstallDir', local.legacy, '-SkipLegacyHH');
+      '-LocalReleaseDir', dir, '-InstallRoot', path.join(paths.root, 'Maya'),
+      '-LegacyInstallDir', local.legacy || path.join(paths.root, 'LegacyHH')];
+    if (local.legacy) args.push('-SkipLegacyHH');
     // 离线脚本无需凭据。Windows PowerShell 需自行解析模块目录，避免继承 PowerShell 7 的不兼容模块。
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !/^(?:BLACKBLADE_GITHUB_TOKEN|GITHUB_TOKEN|GH_TOKEN|STUDIO_HUB_GITHUB_TOKEN|PSModulePath)$/i.test(key)));
@@ -128,8 +141,12 @@ export async function installDccTool(
     if (!result.registered || result.version !== status.latestVersion || (status.includesLegacy && !result.legacy)) {
       throw new Error('安装后的 Maya 模块校验失败，请刷新后重试');
     }
+    if (paths.previousRoot && result.legacy) {
+      await relinkLegacy(paths.maya, paths.previousRoot, result.legacy);
+    }
     progress('安装完成', 100);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
+    if (created) await rmdir(paths.root).catch(() => {});
   }
 }

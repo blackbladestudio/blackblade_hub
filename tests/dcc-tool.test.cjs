@@ -10,6 +10,9 @@ const {
   checkDccTool, installDccTool, readInstallation, selectDccRelease,
 } = require('../dist/main/services/dcc-tool.js');
 const { downloadDccAsset } = require('../dist/main/services/dcc-distribution.js');
+const {
+  checkDccDestination, currentDccDirectory, dccDirectory, relinkLegacy, validateDccDirectory,
+} = require('../dist/main/services/dcc-directories.js');
 const source = require('../dist/main/services/dcc-maya.json');
 const { minio } = require('../dist/config.default.json');
 
@@ -155,44 +158,112 @@ test('脚本校验失败时清理临时文件，不执行安装程序', async t 
   assert.deepEqual(fs.readdirSync(paths.temp), []);
 });
 
-test('主进程仅安装已查询且明确确认的版本，取消与重复操作无副作用', async () => {
+test('识别旧目录、Maya 注册位置及修复记录，自定义路径不会重复拼接工具名', t => {
+  const { paths, write } = fixture(t);
+  const dir = dccDirectory(path.join(paths.temp, 'Studio Hub'), tool);
+  const oldDir = path.join(paths.temp, 'LocalAppData', 'BlackBlade', tool.name);
+  const custom = path.join(paths.temp, '美术 工具', tool.name);
+  const record = path.join(paths.temp, 'last.txt');
+  const load = () => currentDccDirectory(tool, paths.maya, record, oldDir, dir);
+  assert.equal(load(), dir);
+  assert.equal(dccDirectory(custom, tool), custom);
+  write(path.join(oldDir, 'Maya', 'VERSION'), '1.3.0');
+  assert.equal(load(), oldDir);
+  write(record, custom);
+  assert.equal(load(), custom);
+  write(path.join(paths.maya, 'modules', 'ZionTools.mod'), '+ ZionTools 1.3.0 ' + path.join(dir, 'Maya', 'ZionTools'));
+  assert.equal(load(), dir);
+});
+
+test('禁止在 Hub 资源目录、旧工具子目录或无关文件上安装', t => {
+  const { paths, write } = fixture(t);
+  const hub = path.join(paths.temp, 'Hub');
+  const target = path.join(hub, tool.name);
+  validateDccDirectory(target, hub, paths.root);
+  for (const bad of [path.join(hub, 'resources', tool.name), path.join(hub, 'locales', tool.name),
+    path.join(paths.root, 'Maya', tool.name), path.join(paths.temp, 'a&b', tool.name)]) {
+    assert.throws(() => validateDccDirectory(bad, hub, paths.root));
+  }
+  for (const name of ['Maya', 'Maya.staging', 'Maya.prev', 'LegacyHH', 'LegacyHH.prev']) {
+    const dest = path.join(paths.temp, name, tool.name);
+    write(path.join(dest, name, 'keep.txt'), 'personal');
+    assert.throws(() => checkDccDestination(dest, true), /其他文件/);
+    assert.equal(fs.readFileSync(path.join(dest, name, 'keep.txt'), 'utf8'), 'personal');
+  }
+});
+
+test('更换目录只更新受管资源库引用，保留用户配置和自定义路径', async t => {
+  const { paths, write } = fixture(t);
+  const config = path.join(paths.maya, 'ZionTools_UserData', 'hh_framework.json');
+  const dir = path.join(paths.temp, 'Custom', 'LegacyHH');
+  write(config, JSON.stringify({ root: path.join(paths.root, 'LegacyHH'), custom: true }));
+  await relinkLegacy(paths.maya, paths.root, dir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(config)), { root: dir.replaceAll('\\', '/'), custom: true });
+  await relinkLegacy(paths.maya, paths.root, 'unused');
+  assert.equal(JSON.parse(fs.readFileSync(config)).root, dir.replaceAll('\\', '/'));
+});
+
+test('主进程锁定已确认的版本与目录，取消、伪造路径与重复操作无副作用', async t => {
+  const { paths } = fixture(t);
+  const hub = path.join(paths.temp, 'Hub');
+  const custom = path.join(paths.temp, '美术 工具');
+  const target = path.join(custom, tool.name);
+  const defaultDir = path.join(hub, tool.name);
   const handlers = {};
   let confirmed = false;
+  let picked;
   let installs = 0;
   const electron = {
-    app: { getPath: () => 'unused' },
+    app: { isPackaged: true, getPath: key => key === 'exe' ? path.join(hub, 'Hub.exe') : paths.temp },
     BrowserWindow: { fromWebContents: () => ({}) },
     ipcMain: { handle: (name, callback) => { handlers[name] = callback; } },
-    dialog: { showMessageBox: async (_window, options) => {
+    dialog: { showOpenDialog: async () => ({ canceled: !picked, filePaths: picked ? [picked] : [] }),
+      showMessageBox: async (_window, options) => {
       assert.equal(options.defaultId, options.cancelId);
+      assert.ok(options.detail.includes(target));
       return { response: confirmed ? 0 : options.cancelId };
     } },
   };
   const service = {
+    readInstallation,
     checkDccTool: async () => ({ status: { action: 'install', latestVersion: '1.3.0', downloadBytes: 100 } }),
-    installDccTool: async () => { installs++; },
+    installDccTool: async (_tool, location) => { assert.equal(location.root, target); installs++; },
   };
   const exports = {};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../dist/main/ipc/dcc-tool.js'), 'utf8'), {
-    exports, process, require: name => {
+  const ipc = path.join(__dirname, '../dist/main/ipc/dcc-tool.js');
+  const requireIpc = require('node:module').createRequire(ipc);
+  vm.runInNewContext(fs.readFileSync(ipc, 'utf8'), {
+    exports, process: { env: { LOCALAPPDATA: paths.temp } }, require: name => {
       if (name === 'electron') return electron;
       if (name === '../services/dcc-tool') return service;
-      if (name === '../../types/dcc-tools') return require('../dist/types/dcc-tools.js');
-      return require(name);
+      return requireIpc(name);
     },
   });
   exports.registerDccToolHandlers();
-  const install = (version = '1.3.0') => handlers['dcc-tool:install']({}, tool.id, version);
+  const install = (version = '1.3.0', root = target) => handlers['dcc-tool:install']({}, tool.id, version, root);
+  const status = choice => handlers['dcc-tool:status']({}, tool.id, choice);
   assert.equal((await install()).success, false);
   await assert.rejects(handlers['dcc-tool:status']({}, 'unknown'));
-  await handlers['dcc-tool:status']({}, tool.id);
+  assert.equal((await status()).installDir, defaultDir);
+  assert.equal((await status('browse')).installDir, defaultDir);
+  picked = custom;
+  assert.equal((await status('browse')).installDir, target);
+  assert.equal((await status()).installDir, target);
+  assert.equal((await status('default')).installDir, defaultDir);
+  await status('browse');
+  assert.equal((await install('1.3.0', defaultDir)).success, false);
   assert.equal((await install('2.0.0')).success, false);
   assert.equal(await install(), null);
   assert.equal(installs, 0);
+  assert.equal(fs.existsSync(path.join(paths.temp, 'dcc-' + tool.id + '.txt')), false);
   confirmed = true;
   const first = install();
   assert.equal((await install()).success, false);
   assert.equal((await first).success, true);
   assert.equal((await install()).success, false);
   assert.equal(installs, 1);
+  exports.registerDccToolHandlers();
+  assert.equal((await status()).installDir, target);
+  assert.equal((await status('default')).installDir, defaultDir);
+  assert.equal((await status('current')).installDir, target);
 });

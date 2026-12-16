@@ -1,6 +1,6 @@
 {
   "name": "blackblade-hub",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "author": "BlackBlade",
   "description": "BlackBlade Hub",
   "main": "dist/main/index.js",
@@ -57,6 +57,7 @@
       "icon": "assets/icon.ico"
     },
     "nsis": {
+      "include": "scripts/installer.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

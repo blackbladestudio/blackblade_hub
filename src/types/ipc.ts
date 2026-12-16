@@ -56,6 +56,14 @@ export interface DccToolStatus {
   error?: string;
 }
 
+export type DccDirectoryChoice = 'browse' | 'default' | 'current';
+
+export interface DccToolView extends DccToolStatus {
+  installDir: string;
+  defaultDir: string;
+  currentDir: string;
+}
+
 export interface DccToolProgress {
   id: string;
   label: string;
@@ -130,8 +138,8 @@ export interface StudioHubAPI {
   getAssetHiveRelease(): Promise<AssetHiveReleaseStatus>;
   installAssetHive(): Promise<ScriptResult>;
   launchAssetHive(): Promise<LaunchResult>;
-  getDccToolStatus(id: string): Promise<DccToolStatus>;
-  installDccTool(id: string, version: string): Promise<ScriptResult | null>;
+  getDccToolStatus(id: string, choice?: DccDirectoryChoice): Promise<DccToolView>;
+  installDccTool(id: string, version: string, installDir: string): Promise<ScriptResult | null>;
   onDccToolProgress(callback: (progress: DccToolProgress) => void): void;
   winMinimize(): void;
   winMaximize(): void;

@@ -25,6 +25,10 @@ foreach ($name in @("ZionDCCTools-Maya-$($release.version)-win64.zip", "ZionDCCT
 }
 $scriptHash = Get-FileHash -LiteralPath (Join-Path $dir 'install_zion_dcc_tools.ps1') -Algorithm SHA256
 if ($scriptHash.Hash -ne $policy.installerSha256) { throw '安装脚本未经审核' }
+$original = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $dir 'install_zion_dcc_tools.ps1')))
+$utf8 = $original.Replace('/d /c `"', '/d /c `"chcp 65001 >nul & ')
+$utf8Hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($utf8))
+if ([Convert]::ToHexString($utf8Hash) -ne $policy.utf8InstallerSha256) { throw '安装脚本的 UTF-8 兼容副本未经审核' }
 
 $key = [Security.Cryptography.CngKey]::Open('BlackBladeHub.ZionDCCTools.Maya.1')
 $signer = [Security.Cryptography.ECDsaCng]::new($key)
