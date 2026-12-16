@@ -1,11 +1,13 @@
 import { toast, setStatus } from '../utils';
 import { showLogPanel, setLogHook } from './log-panel';
+import { initDccTool } from './dcc-tool';
 
 let cliOutputCallback: ((type: string, msg: string) => void) | null = null;
 let isCliReady = false;
 let isAssetHiveInstalling = false;
 
 export function initToolbox(): void {
+  initDccTool();
   document.getElementById('card-horde-agent')!.addEventListener('click', showHordeAgentPage);
   document.getElementById('card-unreal-toolbox')!.addEventListener('click', installUnrealToolbox);
   document.getElementById('card-setup-env-vars')!.addEventListener('click', setupEnvVars);

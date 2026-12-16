@@ -15,6 +15,7 @@
 | **Toolbox** | 环境配置 | 一键执行工作站环境配置脚本 |
 | **Toolbox** | HordeAgent 管理 | 安装 / 启动 / 停止 / 查看状态 |
 | **Toolbox** | Unreal Toolbox | 从 Horde 一键下载安装 |
+| **Toolbox** | DCC Tool | 打开美术工具目录，搜索工具、查看版本，确认后安装或更新 |
 
 ---
 
@@ -137,6 +138,15 @@ cd studio_hub
 npm install
 npm run dev          # 编译 + 启动 Electron
 ```
+
+### DCC Tool
+
+在 **Toolbox → DCC Tool** 中按软件或工具名搜索。当前提供 Windows Maya 2022+ 的 **ZionDCCTools**。进入目录或点击「刷新版本」时，Hub 会检查本机注册信息和 GitHub 最新正式版。安装、更新或修复都需要在确认框中单独确认。
+
+- 私有仓库需要读取权限。可使用已登录的 GitHub CLI，或为 Hub 进程设置仅有该仓库 Contents 读取权限的 `BLACKBLADE_GITHUB_TOKEN`。Hub 也兼容 `GITHUB_TOKEN`，优先使用环境变量。请勿把令牌写入配置文件或源码。
+- 安装前保存工作并关闭 Maya。核心包安装到 `%LOCALAPPDATA%\BlackBlade\ZionDCCTools\Maya`，首次安装可能包含 LegacyHH。检测到已有的 LegacyHH 后，日常更新跳过该资源包。
+- Hub 按确认时的附件 ID 下载文件，校验固定版本的官方安装脚本，再用离线模式校验配套的 SHA-256 文件并安装。安装程序会写入文档目录中的 `maya\modules\ZionTools.mod`，清理冲突的旧注册并调整 Maya 启动脚本偏好。重启 Maya 后从 **ZionTools** 菜单使用。收藏、热键等用户数据位于 `maya\ZionTools_UserData`。
+- 工具目录定义在 `src/types/dcc-tools.ts`。新增不同安装方式的工具时，需要在主进程接入对应的版本检测和安装逻辑。更换 Maya 安装脚本时，审核后同步更新 `src/main/services/dcc-tool.ts` 中的提交号和脚本 SHA-256。
 
 ### 仅编译（不启动）
 

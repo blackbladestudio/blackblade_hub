@@ -9,6 +9,7 @@ import { registerUgsHandlers } from './ugs';
 import { registerUpdaterHandlers } from './updater';
 import { registerBbCliHandlers } from './bb_cli';
 import { registerAssetHiveHandlers } from './assethive';
+import { registerDccToolHandlers } from './dcc-tool';
 import { registerBuilderHandlers } from './builder';
 
 export function registerAllHandlers(getMainWindow: () => BrowserWindow | null): void {
@@ -22,5 +23,6 @@ export function registerAllHandlers(getMainWindow: () => BrowserWindow | null): 
   registerUpdaterHandlers();
   registerBbCliHandlers(getMainWindow);
   registerAssetHiveHandlers(getMainWindow);
+  registerDccToolHandlers();
   registerBuilderHandlers();
 }

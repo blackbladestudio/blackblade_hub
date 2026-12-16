@@ -277,10 +277,63 @@
           </div>
         </div>
       </div>
+
+      <button type="button" class="pipeline-card" id="card-dcc-tool" aria-controls="dcc-page">
+        <span class="pipeline-card-icon dcc-tool" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+            <path d="M12 2 21 7v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5v10M16.5 4.5l-9 5v10"/>
+          </svg>
+        </span>
+        <span class="pipeline-card-info">
+          <span class="pipeline-card-name">DCC Tool</span>
+          <span class="pipeline-card-desc">美术工具集</span>
+        </span>
+        <svg class="dcc-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
     </div>
   </section>
 
 </main>
+
+<section id="dcc-page" class="page-hidden" aria-labelledby="dcc-title">
+  <div class="page-header">
+    <button type="button" class="page-back" id="dcc-back" aria-label="返回 Hub 首页" title="返回 Hub 首页">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M10 12L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <h1 class="page-title" id="dcc-title">DCC Tool</h1>
+    <input type="search" id="dcc-search" placeholder="搜索工具或软件" aria-label="搜索工具或软件">
+    <button type="button" class="page-back" id="dcc-refresh">刷新版本</button>
+  </div>
+  <p id="dcc-status" role="status"></p>
+  <div id="dcc-grid" aria-label="DCC 工具列表"></div>
+  <template id="dcc-card-template">
+    <article class="dcc-card">
+      <div class="dcc-card-header">
+        <span class="dcc-mark" aria-hidden="true"></span>
+        <div>
+          <h2 class="dcc-name"></h2>
+          <p class="dcc-requirements"></p>
+        </div>
+        <button type="button" class="dcc-repository">GitHub ↗</button>
+      </div>
+      <p class="dcc-description"></p>
+      <dl class="dcc-versions">
+        <div><dt>本机版本</dt><dd class="dcc-local">检查中…</dd></div>
+        <div><dt>最新版本</dt><dd class="dcc-latest">检查中…</dd></div>
+      </dl>
+      <p class="dcc-message" role="status"></p>
+      <progress max="100" hidden aria-label="安装进度"></progress>
+      <div class="dcc-actions">
+        <button type="button" class="page-back dcc-release">发布页 ↗</button>
+        <button type="button" class="btn-primary dcc-install" disabled>检查中…</button>
+      </div>
+    </article>
+  </template>
+</section>
 
 <section id="builder-page" class="page-hidden" aria-labelledby="builder-title">
   <div class="page-header">

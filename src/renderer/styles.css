@@ -248,7 +248,7 @@ header {
   flex: 1;
   min-height: 0;
 }
-.hub-workspace > main, .hub-workspace > #builder-page { grid-area: 1 / 1; }
+.hub-workspace > * { grid-area: 1 / 1; }
 .hub-workspace > main[inert] { visibility: hidden; }
 main {
   position: relative;
@@ -640,6 +640,9 @@ main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 .pipeline-card-icon.env     { background: rgba(200,164,90,0.1); border: 1px solid rgba(200,164,90,0.2); }
 .pipeline-card-icon.cli     { background: rgba(100,220,180,0.12); border: 1px solid rgba(100,220,180,0.25); }
 .pipeline-card-icon.assethive { background: rgba(241,145,72,0.12); border: 1px solid rgba(241,145,72,0.28); color: #f19148; }
+.pipeline-card-icon.dcc-tool { background: rgba(70,201,214,0.12); border: 1px solid rgba(70,201,214,0.28); color: #54cedb; }
+.dcc-chevron { margin-left: auto; color: var(--muted); }
+#card-dcc-tool:hover .dcc-chevron { color: var(--text); }
 .pipeline-card-icon.studio-home { background: rgba(168,130,255,0.12); border: 1px solid rgba(168,130,255,0.28); }
 .pipeline-card-icon.studio-chat { background: rgba(100,200,255,0.12); border: 1px solid rgba(100,200,255,0.28); }
 .pipeline-card-icon.studio-hue { background: rgba(255,140,90,0.12); border: 1px solid rgba(255,140,90,0.28); }
@@ -670,22 +673,26 @@ main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 
 /* ─── PAGE NAVIGATION ─── */
 .page-hidden { display: none !important; }
-.builder-entry { color: var(--text); font: inherit; text-align: left; }
-.builder-entry .pipeline-card-name, .builder-entry .pipeline-card-desc { display: block; }
+button.pipeline-card { color: var(--text); font: inherit; text-align: left; }
+button.pipeline-card .pipeline-card-name, button.pipeline-card .pipeline-card-desc { display: block; }
+/* 宽窗口下让 DCC Tool 从下一行开始，窄窗口沿用网格自动换行。 */
+@media (min-width: 1280px) {
+  #card-dcc-tool { grid-column: 1; }
+}
 .pipeline-card-icon.builder-icon { background: var(--gold-dim); color: var(--gold); }
-#builder-page { position: relative; z-index: 10; min-height: 0; overflow: auto; padding: 20px 28px 32px; }
-#builder-page .page-header { gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-#builder-back { display: grid; place-items: center; padding-inline: 10px; }
-#builder-title { margin: 0; }
+#builder-page, #dcc-page { position: relative; z-index: 10; min-height: 0; overflow: auto; padding: 20px 28px 32px; }
+:is(#builder-page, #dcc-page) .page-header { gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+#builder-back, #dcc-back { display: grid; place-items: center; padding-inline: 10px; }
+#builder-title, #dcc-title { margin: 0; }
 .builder-tools { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; flex-wrap: wrap; }
 .builder-tools button { white-space: nowrap; }
 .builder-tools .builder-publish { border-color: var(--gold); color: var(--text); background: var(--gold-dim); }
 .builder-tools .builder-publish:hover { border-color: var(--gold); color: var(--gold); }
-#builder-search {
+#builder-search, #dcc-search {
   width: min(240px, 44vw); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font: inherit;
 }
-#builder-status { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+#builder-status, #dcc-status { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
 .builder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr)); gap: 12px; }
 .builder-card {
   display: flex; gap: 12px; align-items: center; min-width: 0; padding: 16px;
@@ -693,7 +700,7 @@ main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
   color: var(--text); text-align: left; font: inherit; cursor: pointer;
 }
 .builder-card:hover { background: var(--surface2); border-color: var(--border-glow); }
-.builder-card:focus-visible, .builder-entry:focus-visible, #builder-page :is(button,input):focus-visible {
+.builder-card:focus-visible, button.pipeline-card:focus-visible, :is(#builder-page, #dcc-page) :is(button,input):focus-visible {
   outline: 2px solid var(--gold); outline-offset: 3px;
 }
 .builder-card-icon {
@@ -707,6 +714,39 @@ main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 .builder-card-arrow { color: var(--muted); }
 .builder-card:hover .builder-card-arrow { color: var(--gold); }
 #builder-refresh:disabled { opacity: .5; cursor: wait; }
+
+/* DCC 工具目录 */
+#dcc-search { margin-left: auto; }
+#dcc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; }
+.dcc-card:not([hidden]) {
+  display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.dcc-card-header, .dcc-actions { display: flex; align-items: center; gap: 12px; }
+.dcc-mark {
+  display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: 9px;
+  color: #54cedb; background: rgba(70,201,214,0.12); font-size: 26px; font-weight: 700;
+}
+.dcc-name { font-size: 19px; overflow-wrap: anywhere; }
+.dcc-requirements, .dcc-versions dt { color: #86a3bd; font-size: 12px; }
+.dcc-repository {
+  margin-left: auto; font: inherit; font-size: 13px; background: none; color: var(--muted);
+  border: 0; cursor: pointer; white-space: nowrap;
+}
+.dcc-repository:hover { color: var(--blue); }
+.dcc-description, .dcc-message { font-size: 13px; line-height: 1.6; color: #acc0d4; overflow-wrap: anywhere; }
+.dcc-versions { display: grid; grid-template-columns: 1fr 1fr; padding: 12px 0; border-block: 1px solid var(--border); }
+.dcc-versions > div + div { padding-left: 18px; border-left: 1px solid var(--border); }
+.dcc-versions dd { margin-top: 3px; font-size: 16px; font-weight: 600; }
+.dcc-latest { color: var(--green); }
+.dcc-message:empty { display: none; }
+.dcc-message.error { color: #ff9485; }
+.dcc-card progress { width: 100%; height: 5px; accent-color: var(--green); }
+.dcc-actions { margin-top: auto; }
+.dcc-actions .page-back { color: var(--text); }
+#dcc-page button:disabled { cursor: default; opacity: .6; }
+.dcc-install:disabled { color: var(--text); background: var(--border); }
+
 #horde-page {
   position: fixed;
   inset: 0;

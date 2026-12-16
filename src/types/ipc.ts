@@ -47,6 +47,21 @@ export interface AssetHiveReleaseStatus {
   error?: string;
 }
 
+export interface DccToolStatus {
+  installedVersion: string | null;
+  latestVersion: string | null;
+  action: 'install' | 'update' | 'repair' | null;
+  downloadBytes: number;
+  includesLegacy: boolean;
+  error?: string;
+}
+
+export interface DccToolProgress {
+  id: string;
+  label: string;
+  percent: number;
+}
+
 export interface BuilderSite {
   slug: string;
   title: string;
@@ -115,6 +130,9 @@ export interface StudioHubAPI {
   getAssetHiveRelease(): Promise<AssetHiveReleaseStatus>;
   installAssetHive(): Promise<ScriptResult>;
   launchAssetHive(): Promise<LaunchResult>;
+  getDccToolStatus(id: string): Promise<DccToolStatus>;
+  installDccTool(id: string, version: string): Promise<ScriptResult | null>;
+  onDccToolProgress(callback: (progress: DccToolProgress) => void): void;
   winMinimize(): void;
   winMaximize(): void;
   winClose(): void;

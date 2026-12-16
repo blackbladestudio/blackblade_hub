@@ -28,6 +28,11 @@ const api: StudioHubAPI = {
   getAssetHiveRelease: () => ipcRenderer.invoke('assethive:get-release'),
   installAssetHive: () => ipcRenderer.invoke('assethive:install'),
   launchAssetHive: () => ipcRenderer.invoke('assethive:launch'),
+  getDccToolStatus: (id) => ipcRenderer.invoke('dcc-tool:status', id),
+  installDccTool: (id, version) => ipcRenderer.invoke('dcc-tool:install', id, version),
+  onDccToolProgress: (callback) => {
+    ipcRenderer.on('dcc-tool:progress', (_e, progress) => callback(progress));
+  },
   winMinimize: () => ipcRenderer.send('win-minimize'),
   winMaximize: () => ipcRenderer.send('win-maximize'),
   winClose: () => ipcRenderer.send('win-close'),
