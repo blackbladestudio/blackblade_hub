@@ -29,44 +29,74 @@ export interface DccRelease {
   assets: DccAsset[];
 }
 
-// 临时只允许这一份已审核的 Maya 核心包。地址和摘要均不取自远程清单。
-export const TEMP_MAYA_VERSION = '1.4.6';
-export const TEMP_MAYA_CORE = Object.freeze({
-  name: `ZionDCCTools-Maya-${TEMP_MAYA_VERSION}-win64.zip`,
-  size: 1670439,
-  sha256: '033c9099bfbdf59e72e420368439acc671124bcba37a1d2e6671a18cd81205a8',
-});
+// 仅从固定仓库的 Latest 正式版定位清单，清单本身不能指定下载 URL 或安装脚本。
+const RELEASES = 'https://github.com/blackbladestudio/ZionDCCTools/releases';
+const MAX_CORE = 64 * 1024 * 1024;
+const VERSION = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
 
-async function githubCore(method: 'HEAD' | 'GET'): Promise<Response> {
-  const signal = AbortSignal.timeout(method === 'HEAD' ? 5000 : 120_000);
-  const url = `https://github.com/blackbladestudio/ZionDCCTools/releases/download/v${TEMP_MAYA_VERSION}/${TEMP_MAYA_CORE.name}`;
-  const first = await fetch(url, { method, redirect: 'manual', signal });
-  await first.body?.cancel();
-  const location = first.headers.get('location');
-  if (first.status !== 302 || !location) throw new Error('GitHub 核心包不可用');
-  const target = new URL(location);
+async function redirect(url: string, signal: AbortSignal): Promise<string> {
+  const response = await fetch(url, { redirect: 'manual', signal });
+  await response.body?.cancel();
+  const location = response.headers.get('location');
+  if (response.status !== 302 || !location) throw new Error('GitHub 附件不可用');
+  return location;
+}
+
+async function* githubBytes(url: string, limit: number, signal: AbortSignal): AsyncGenerator<Buffer> {
+  const target = new URL(await redirect(url, signal));
   if (target.origin !== 'https://release-assets.githubusercontent.com' || target.username || target.password) {
-    throw new Error('GitHub 核心包跳转地址无效');
+    throw new Error('GitHub 附件跳转地址无效');
   }
-  const response = await fetch(target, { method, redirect: 'error', signal });
-  if (response.status !== 200 || Number(response.headers.get('content-length')) !== TEMP_MAYA_CORE.size) {
+  const response = await fetch(target, { redirect: 'error', signal });
+  if (response.status !== 200 || !response.body || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
-    throw new Error('GitHub 核心包不可用或大小不符');
+    throw new Error('GitHub 附件不可用或过大');
   }
-  return response;
+  let size = 0;
+  for await (const chunk of Readable.fromWeb(response.body as import('node:stream/web').ReadableStream)) {
+    size += chunk.length;
+    if (size > limit) throw new RangeError('发布文件超出预期大小');
+    yield chunk;
+  }
 }
 
-export async function temporaryCoreAvailable(): Promise<boolean> {
-  return githubCore('HEAD').then(() => true, () => false);
+export async function getGithubCore(): Promise<{ version: string; asset: DccAsset }> {
+  const signal = AbortSignal.timeout(10_000);
+  const url = await redirect(RELEASES + '/latest/download/release.json', signal);
+  const version = url.slice((RELEASES + '/download/v').length, -'/release.json'.length);
+  if (!VERSION.test(version) || url !== `${RELEASES}/download/v${version}/release.json`) {
+    throw new Error('GitHub 正式版地址无效');
+  }
+  const bytes = await buffer(githubBytes(url, 64 * 1024, signal));
+  const manifest = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  const asset = manifest?.assets?.[0];
+  if (manifest?.product !== 'ZionDCCTools' || manifest.dcc !== 'Maya' ||
+      manifest.version !== version || manifest.distribution !== 'release-zip-only' ||
+      manifest.draft || manifest.prerelease || 'legacyVersion' in manifest ||
+      typeof manifest.sourceCommit !== 'string' || !/^[0-9a-f]{40}$/.test(manifest.sourceCommit) ||
+      !Array.isArray(manifest.assets) || manifest.assets.length !== 1 ||
+      asset?.name !== `ZionDCCTools-Maya-${version}-win64.zip` ||
+      !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > MAX_CORE ||
+      typeof asset.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(asset.sha256)) {
+    throw new Error('GitHub 核心包清单无效');
+  }
+  return { version, asset: { name: asset.name, size: asset.size, sha256: asset.sha256 } };
 }
 
-async function* temporaryCoreBytes() {
+async function* githubCoreBytes(version: string, asset: DccAsset) {
+  if (!VERSION.test(version) || asset.name !== `ZionDCCTools-Maya-${version}-win64.zip`) {
+    throw new Error('只允许从 GitHub 下载确认版本的 Maya 核心包');
+  }
+  const url = `${RELEASES}/download/v${version}/${asset.name}`;
+  const signal = AbortSignal.timeout(120_000);
   try {
-    const response = await githubCore('GET');
-    if (!response.body) throw new Error('下载内容为空');
-    yield* Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
+    const sidecar = await buffer(githubBytes(url + '.sha256', 512, signal));
+    if (sidecar.toString('utf8').trim() !== `${asset.sha256}  ${asset.name}`) {
+      throw new Error('核心包校验文件与清单不一致');
+    }
+    yield* githubBytes(url, asset.size, signal);
   } catch {
-    throw new Error('GitHub 核心包下载失败，请刷新版本后重试。');
+    throw new Error('GitHub 核心包下载或校验失败，请刷新版本后重试。');
   }
 }
 
@@ -135,11 +165,12 @@ export async function getDccInstaller(tool: DccTool, version: string): Promise<B
 
 export async function downloadDccAsset(
   tool: DccTool, version: string, asset: DccAsset, file: string, onBytes: (count: number) => void,
+  source: 'studio' | 'github' = 'studio',
 ): Promise<void> {
   const hash = createHash('sha256');
   let size = 0;
   async function* chunks() {
-    const stream = asset === TEMP_MAYA_CORE ? temporaryCoreBytes()
+    const stream = source === 'github' ? githubCoreBytes(version, asset)
       : request(tool, `v${version}/${asset.name}`, asset.size, 20 * 60_000);
     for await (const chunk of stream) {
       size += chunk.length;
@@ -153,6 +184,6 @@ export async function downloadDccAsset(
   if (size !== asset.size || hash.digest('hex') !== asset.sha256) {
     throw new Error(`${asset.name} 下载校验失败`);
   }
-  // 离线安装程序会再校验一次，校验值取自已验签清单或 Hub 内置的固定摘要。
+  // 离线安装程序会再校验一次，校验值取自确认版本时的清单。
   await writeFile(file + '.sha256', `${asset.sha256}  ${asset.name}\n`, { flag: 'wx' });
 }

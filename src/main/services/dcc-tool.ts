@@ -8,7 +8,7 @@ import type { DccToolStatus } from '../../types/ipc';
 import { compareVersions } from './assethive';
 import {
   downloadDccAsset, getDccInstaller, getDccRelease, type DccRelease,
-  TEMP_MAYA_CORE, TEMP_MAYA_VERSION, temporaryCoreAvailable,
+  getGithubCore,
 } from './dcc-distribution';
 import { checkDccDestination, relinkLegacy } from './dcc-directories';
 
@@ -81,11 +81,12 @@ export async function checkDccTool(tool: DccTool, paths: DccPaths): Promise<DccP
   try {
     const release = await getDccRelease(tool);
     const studio = selectDccRelease(release, local);
-    // 仅为当前已验签的内网版本提供过渡包。内网发布新版后自动恢复完全内网分发。
-    if (tool.id === 'zion-maya' && release.version === '1.3.0' && release.legacyVersion === '1.0.1' &&
-        (!local.version || compareVersions(local.version, TEMP_MAYA_VERSION) <= 0) && await temporaryCoreAvailable()) {
+    // 必须先验证内网发布。仅当公开核心包更新时替换核心，保留内网资源和安装脚本。
+    const github = await getGithubCore().catch(() => null);
+    if (!github) studio.status.notice = '未能获取 GitHub 正式版，当前显示内网版本。请稍后刷新。';
+    if (github && compareVersions(github.version, release.version) > 0) {
       const legacy = release.assets.find(asset => asset.name.includes('LegacyHH'))!;
-      const plan = selectDccRelease({ ...release, version: TEMP_MAYA_VERSION, assets: [TEMP_MAYA_CORE, legacy] }, local);
+      const plan = selectDccRelease({ ...release, version: github.version, assets: [github.asset, legacy] }, local);
       return { ...plan, studioVersion: release.version };
     }
     return studio;
@@ -129,13 +130,15 @@ export async function installDccTool(
     let received = 0;
     let last = -1;
     for (const file of files) {
-      await downloadDccAsset(tool, studioVersion, file, path.join(dir, file.name), count => {
+      const github = plan.studioVersion !== undefined && file === files[0];
+      const version = github ? status.latestVersion : studioVersion;
+      await downloadDccAsset(tool, version, file, path.join(dir, file.name), count => {
         received += count;
         const percent = Math.floor(90 * received / status.downloadBytes);
         if (percent === last) return;
         last = percent;
         progress(file.name.includes('LegacyHH') ? '正在下载 LegacyHH' : '正在下载 Maya 工具', percent);
-      });
+      }, github ? 'github' : 'studio');
     }
     progress('正在校验、解压并注册 Maya 模块', 92);
     checkDccDestination(paths.root, status.includesLegacy);

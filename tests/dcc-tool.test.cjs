@@ -119,50 +119,115 @@ test('仅接受受信公钥签发的内网清单，篡改版本或更换签名�
   assert.deepEqual(requests, ['latest.json', 'latest.json', 'latest.json']);
 });
 
-test('临时核心包只覆盖指定内网版本，保留内网安装脚本和资源库，GitHub 不可用时不降级', async t => {
+function publicRelease(version = '1.10.2') {
+  const bytes = Buffer.from('test core');
+  const name = 'ZionDCCTools-Maya-' + version + '-win64.zip';
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  const manifest = {
+    product: 'ZionDCCTools', dcc: 'Maya', distribution: 'release-zip-only',
+    sourceCommit: 'a'.repeat(40), version, assets: [{ name, size: bytes.length, sha256 }],
+  };
+  return { manifest, name, bytes, checksum: sha256 + '  ' + name + '\n' };
+}
+
+function mockGithub(t, data) {
+  const base = 'https://github.com/blackbladestudio/ZionDCCTools/releases';
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const address = String(url);
+    calls.push([address, options.redirect, options.headers]);
+    const asset = address.split('/').pop();
+    if (address === base + '/latest/download/release.json') {
+      return Response.redirect(data.latest || base + '/download/v' + data.manifest.version + '/release.json');
+    }
+    if (address.startsWith(base + '/download/')) {
+      return Response.redirect(data.cdn || 'https://release-assets.githubusercontent.com/' + asset);
+    }
+    if (asset === 'release.json') return Response.json(data.manifest);
+    return new Response(asset.endsWith('.sha256') ? data.checksum : data.bytes);
+  });
+  return { base, calls };
+}
+
+test('自动选择较新的正式版，锁定已确认的核心包，脚本和资源仍使用内网版本', async t => {
   const { paths, register, write } = fixture(t);
   const dist = require('../dist/main/services/dcc-distribution.js');
   let catalog = release();
   t.mock.method(dist, 'getDccRelease', async () => catalog);
-  const cdn = 'https://release-assets.githubusercontent.com/asset';
-  let redirect = cdn;
-  const calls = [];
-  t.mock.method(global, 'fetch', async (url, options) => {
-    calls.push([String(url), options.method, options.redirect, options.headers]);
-    if (String(url) === cdn) {
-      return new Response(options.method === 'HEAD' ? null : Buffer.alloc(1670439),
-        { headers: { 'content-length': '1670439' } });
-    }
-    return new Response(null, { status: 302, headers: { location: redirect } });
-  });
-  const url = 'https://github.com/blackbladestudio/ZionDCCTools/releases/download/v1.4.6/ZionDCCTools-Maya-1.4.6-win64.zip';
+  const data = publicRelease();
+  const { base, calls } = mockGithub(t, data);
   const fresh = await checkDccTool(tool, paths);
-  assert.deepEqual(calls, [[url, 'HEAD', 'manual', undefined], [cdn, 'HEAD', 'error', undefined]]);
   assert.equal(fresh.studioVersion, '1.3.0');
-  assert.equal(fresh.status.latestVersion, '1.4.6');
-  assert.equal(fresh.status.downloadBytes, 1670439 + 100);
+  assert.equal(fresh.status.latestVersion, '1.10.2');
+  assert.equal(fresh.status.downloadBytes, data.bytes.length + 100);
   assert.equal(fresh.files[1], catalog.assets[1]);
-  register('1.3.0');
+  register('1.9.9');
   write(path.join(paths.root, 'LegacyHH', 'files', 'deploy', 'database.db'));
   const update = await checkDccTool(tool, paths);
   assert.equal(update.status.action, 'update');
-  assert.deepEqual(update.files, [dist.TEMP_MAYA_CORE]);
-  const file = path.join(paths.temp, 'bad.zip');
-  await assert.rejects(downloadDccAsset(tool, update.studioVersion, update.files[0], file, () => {}), /校验失败/);
-  assert.deepEqual(calls.slice(-2), [[url, 'GET', 'manual', undefined], [cdn, 'GET', 'error', undefined]]);
-  assert.equal(fs.existsSync(file + '.sha256'), false);
-  redirect = 'https://example.org/asset';
-  register('1.4.6');
+  assert.deepEqual(update.files, data.manifest.assets);
+  data.manifest.version = '1.10.3';
+  const output = path.join(paths.temp, 'core');
+  await downloadDccAsset(tool, update.status.latestVersion, update.files[0], output, () => {}, 'github');
+  assert.deepEqual(fs.readFileSync(output), data.bytes);
+  assert.equal(fs.readFileSync(output + '.sha256', 'utf8'), data.checksum);
+  assert.deepEqual(calls.slice(-4).filter(c => c[1] === 'manual').map(c => c[0]),
+    ['.sha256', ''].map(s => base + '/download/v1.10.2/' + data.name + s));
+  assert.ok(calls.every(([url, mode, headers]) => !headers && mode === (url.startsWith(base) ? 'manual' : 'error')));
+  data.manifest.version = '1.10.2';
+  catalog = release('1.11.0');
+  const newer = await checkDccTool(tool, paths);
+  assert.equal(newer.status.latestVersion, '1.11.0');
+  assert.equal(newer.studioVersion, undefined);
+  data.cdn = 'https://example.org/asset';
+  catalog = release();
   const fallback = await checkDccTool(tool, paths);
   assert.equal(fallback.status.latestVersion, '1.3.0');
   assert.equal(fallback.status.action, null);
-  assert.equal(calls.length, 7);
-  catalog = release('1.4.7');
-  const newer = await checkDccTool(tool, paths);
-  assert.equal(newer.status.latestVersion, '1.4.7');
-  assert.equal(newer.status.action, 'update');
-  assert.equal(newer.studioVersion, undefined);
-  assert.equal(calls.length, 7);
+  assert.match(fallback.status.notice, /内网版本/);
+  assert.ok(!calls.some(([url]) => url.includes('example.org')));
+});
+
+test('拒绝错误仓库、非正式标签、清单与版本不符、混入私有资源或不安全文件名', async t => {
+  const { getGithubCore } = require('../dist/main/services/dcc-distribution.js');
+  const data = publicRelease();
+  const { base, calls } = mockGithub(t, data);
+  for (const url of ['https://example.org/download/v1.10.2/release.json',
+    base + '/download/v1.10.2-rc1/release.json', base + '/download/v1.10.2/release.json?x']) {
+    data.latest = url;
+    await assert.rejects(getGithubCore(), /地址无效/);
+  }
+  assert.equal(calls.length, 3);
+  data.latest = base + '/download/v1.10.2/release.json';
+  const good = data.manifest;
+  const asset = good.assets[0];
+  for (const extra of [
+    { product: 'other' }, { dcc: 'Blender' }, { prerelease: true }, { draft: true }, { version: '1.10.1' },
+    { legacyVersion: '1.0.1' }, { assets: [asset, asset] }, { assets: [{ ...asset, name: '../bad' }] },
+    { assets: [{ ...asset, size: 2 ** 30 }] }, { assets: [{ ...asset, sha256: 'bad' }] },
+  ]) {
+    data.manifest = { ...good, ...extra };
+    await assert.rejects(getGithubCore(), /清单无效/);
+  }
+});
+
+test('校验文件不匹配、同大小篡改、截断或超长时不交给安装脚本', async t => {
+  const { paths } = fixture(t);
+  const data = publicRelease();
+  mockGithub(t, data);
+  const original = data.checksum;
+  const download = name => downloadDccAsset(tool, data.manifest.version, data.manifest.assets[0],
+    path.join(paths.temp, name), () => {}, 'github');
+  data.checksum = 'bad';
+  await assert.rejects(download('bad-checksum'), /校验失败/);
+  data.checksum = original;
+  for (const [name, length] of [['tampered', 9], ['short', 8], ['long', 10]]) {
+    data.bytes = Buffer.alloc(length);
+    await assert.rejects(download(name), /校验失败/);
+    assert.equal(fs.existsSync(path.join(paths.temp, name + '.sha256')), false);
+  }
+  await assert.rejects(downloadDccAsset(tool, '1.3.0', release().assets[1],
+    path.join(paths.temp, 'legacy'), () => {}, 'github'), /只允许/);
 });
 
 test('不覆盖已注册的 Git 源码目录或工作树', t => {

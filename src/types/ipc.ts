@@ -53,6 +53,7 @@ export interface DccToolStatus {
   action: 'install' | 'update' | 'repair' | null;
   downloadBytes: number;
   includesLegacy: boolean;
+  notice?: string;
   error?: string;
 }
 

@@ -44,8 +44,8 @@ function createCard(tool: DccTool, template: HTMLTemplateElement) {
     }
     message.classList.toggle('error', !status || !!status.error);
     message.textContent = !status ? '版本检查失败，请刷新重试。'
-      : status.error || (switching ? '确认后会切换 Maya 注册位置，旧文件将保留。'
-        : status.includesLegacy && status.action ? '本次下载包含 LegacyHH 资源包。' : '');
+      : status.error || [status.notice, switching ? '确认后会切换 Maya 注册位置，旧文件将保留。'
+        : status.includesLegacy && status.action ? '本次下载包含 LegacyHH 资源包。' : ''].filter(Boolean).join(' ');
   }
 
   async function refresh(choice?: DccDirectoryChoice): Promise<void> {

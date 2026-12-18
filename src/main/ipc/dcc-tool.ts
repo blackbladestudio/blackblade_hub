@@ -72,7 +72,7 @@ export function registerDccToolHandlers(): void {
       const { response } = await dialog.showMessageBox(win, {
         type: 'question', title: 'DCC Tool', message: `确认${action} ${tool.name} v${version}？`,
         detail: [
-          plan.studioVersion ? 'Maya 核心包从 GitHub 下载，使用 Hub 内置的 SHA-256 校验。安装脚本和所需的 LegacyHH 由工作室内网提供。' : '',
+          plan.studioVersion ? 'Maya 核心包从 GitHub 正式版下载，核对清单、文件大小和 SHA-256。安装脚本和所需的 LegacyHH 由工作室内网提供。' : view.notice,
           `下载 ${dccDownloadSize(plan.status.downloadBytes)}${plan.status.includesLegacy ? '（含 LegacyHH）' : ''}，安装到 ${paths.root}。`,
           paths.previousRoot ? `将切换 Maya 注册位置。旧文件保留在 ${paths.previousRoot}，不会自动删除。` : '',
           '请先保存工作并关闭 Maya。官方安装程序会注册 ZionTools 模块，移除冲突的旧模块注册，并调整 Maya 的启动脚本安全偏好。',

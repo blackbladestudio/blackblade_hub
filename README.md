@@ -141,19 +141,19 @@ npm run dev          # 编译 + 启动 Electron
 
 ### DCC Tool
 
-Hub 2.1.3 在内网签名版本为 1.3.0、LegacyHH 为 1.0.1 时，临时支持从 GitHub 匿名下载固定的 Maya 核心包 1.4.6。Hub 会核对内置的文件大小和 SHA-256，安装脚本和 LegacyHH 仍从内网取得。刷新时若 GitHub 不可用，会显示内网版本，不会降级。内网版本变更后自动恢复内网分发。
+Hub 2.1.4 起，进入目录或点击「刷新版本」时，Hub 先验证内网签名清单，再读取 [ZionDCCTools 最新正式版](https://github.com/blackbladestudio/ZionDCCTools/releases/latest) 的核心包清单。两者中版本较高的生效，同版优先内网。GitHub 不可用时会提示并显示内网版本，不会降级。安装脚本和首次安装所需的 LegacyHH 始终来自内网。
 
-连接工作室内网或 VPN 后，在 **Toolbox → DCC Tool** 中按软件或工具名搜索。当前提供 Windows Maya 2022+ 的 **ZionDCCTools**。进入目录或点击「刷新版本」时，Hub 会检查本机注册信息并读取内网最新正式版，无需登录 GitHub 或配置令牌。安装、更新或修复都需要在确认框中单独确认。
+连接工作室内网或 VPN 后，在 **Toolbox → DCC Tool** 中按软件或工具名搜索。当前提供 Windows Maya 2022+ 的 **ZionDCCTools**。无需登录 GitHub 或配置令牌，安装、更新或修复都需要单独确认。
 
 - 如果最新版本显示「不可用」，请检查内网或 VPN 连接后点击「刷新版本」。离线时仍可查看本机版本。
 - 安装前保存工作并关闭 Maya。新安装默认使用 `BlackBladeHub.exe` 所在目录下的 `ZionDCCTools`。点击「更改…」选择其他本地文件夹，Hub 会自动补上 `ZionDCCTools` 子目录。以卡片上显示的完整路径为准。若 Hub 目录无写入权限，请选择可写的文件夹。
 - 核心包、首次下载的 LegacyHH 和临时下载文件都使用所选位置。后续更新沿用安装位置，已有的 LegacyHH 不会重复下载。Hub 升级或卸载会保留工具目录。
 - 旧版安装在 `%LOCALAPPDATA%\BlackBlade\ZionDCCTools` 的工具仍可原地更新。选择「恢复默认」或「更改…」后，点击「安装到新位置」并确认才会改装。Hub 会重新注册 Maya 模块并保留旧文件。确认新位置正常后再自行清理旧副本。
-- Hub 验证发布清单的签名，按确认时的版本下载文件，核对安装包大小及 SHA-256 并校验官方安装脚本。离线安装程序会写入文档目录中的 `maya\modules\ZionTools.mod`，清理冲突的旧注册并调整 Maya 启动脚本偏好。重启 Maya 后从 **ZionTools** 菜单使用。收藏、热键等用户数据位于 `maya\ZionTools_UserData`。
+- 确认后 Hub 固定本次下载版本，核对大小和 SHA-256。公开核心包使用该版本的 GitHub 清单和配套校验文件，内网资源使用签名清单，安装脚本另有内置摘要校验。安装后请重启 Maya，从 **ZionTools** 菜单使用。收藏、热键等用户数据位于 `maya\ZionTools_UserData`。
 
 #### 发布 Maya 工具内网版本
 
-1. 发布者从私有正式版取出 `release.json`、核心和 LegacyHH 的 ZIP 及配套 `.sha256`，从对应提交取出 `install_zion_dcc_tools.ps1`。核对来源和发布附件摘要，将六个文件放在仓库外的同一目录。完整包、脚本和私钥仅供内部使用，禁止提交到公开仓库或附到 Hub Release。
+1. 日常核心包由 ZionDCCTools 的 Actions 自动发布，无需同步到内网。仅更新内网基线时，在仓库外准备完整的内部 `release.json`、核心和 LegacyHH 的 ZIP 及配套 `.sha256`、已审核的 `install_zion_dcc_tools.ps1`。公开清单只包含核心包，不能直接用于内网签名。内部资源与私钥禁止提交到公开仓库或附到 Release。
 2. 在持有发布密钥的 Windows 账户下用 PowerShell 7.2+ 运行 `./scripts/sign-dcc-release.ps1 -ReleaseDir <目录>`。脚本校验完整包并使用当前用户的 Windows CNG 密钥签署原始清单，生成 `latest.json`。Hub 信任的公钥、脚本摘要和内网目录前缀见 `src/main/services/dcc-maya.json`。
 3. 将六个原始文件上传到工作室 MinIO 对应前缀下的 `v<版本号>/` 新目录。回读确认摘要一致后，最后上传前缀下的 `latest.json`。保留旧版本目录，确保已确认的下载可完成。使用 Hub 刷新验证最新版本。
 4. 常规工具升级无需重新发布 Hub。更换安装脚本时需要审核原始脚本和用于中文路径的 UTF-8 临时副本，分别更新 `installerSha256` 和 `utf8InstallerSha256`。脚本或签名密钥变更时先发布兼容的客户端，再切换内网版本。
