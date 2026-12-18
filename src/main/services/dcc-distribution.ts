@@ -29,6 +29,47 @@ export interface DccRelease {
   assets: DccAsset[];
 }
 
+// 临时只允许这一份已审核的 Maya 核心包。地址和摘要均不取自远程清单。
+export const TEMP_MAYA_VERSION = '1.4.6';
+export const TEMP_MAYA_CORE = Object.freeze({
+  name: `ZionDCCTools-Maya-${TEMP_MAYA_VERSION}-win64.zip`,
+  size: 1670439,
+  sha256: '033c9099bfbdf59e72e420368439acc671124bcba37a1d2e6671a18cd81205a8',
+});
+
+async function githubCore(method: 'HEAD' | 'GET'): Promise<Response> {
+  const signal = AbortSignal.timeout(method === 'HEAD' ? 5000 : 120_000);
+  const url = `https://github.com/blackbladestudio/ZionDCCTools/releases/download/v${TEMP_MAYA_VERSION}/${TEMP_MAYA_CORE.name}`;
+  const first = await fetch(url, { method, redirect: 'manual', signal });
+  await first.body?.cancel();
+  const location = first.headers.get('location');
+  if (first.status !== 302 || !location) throw new Error('GitHub 核心包不可用');
+  const target = new URL(location);
+  if (target.origin !== 'https://release-assets.githubusercontent.com' || target.username || target.password) {
+    throw new Error('GitHub 核心包跳转地址无效');
+  }
+  const response = await fetch(target, { method, redirect: 'error', signal });
+  if (response.status !== 200 || Number(response.headers.get('content-length')) !== TEMP_MAYA_CORE.size) {
+    await response.body?.cancel();
+    throw new Error('GitHub 核心包不可用或大小不符');
+  }
+  return response;
+}
+
+export async function temporaryCoreAvailable(): Promise<boolean> {
+  return githubCore('HEAD').then(() => true, () => false);
+}
+
+async function* temporaryCoreBytes() {
+  try {
+    const response = await githubCore('GET');
+    if (!response.body) throw new Error('下载内容为空');
+    yield* Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
+  } catch {
+    throw new Error('GitHub 核心包下载失败，请刷新版本后重试。');
+  }
+}
+
 // 仅在主进程使用内置的工作室存储配置。短时下载地址不传给渲染进程，也不跟随重定向。
 async function* request(tool: DccTool, key: string, limit: number, timeout = 15_000): AsyncGenerator<Buffer> {
   const endpoint = new URL(minio.endpoint);
@@ -98,8 +139,11 @@ export async function downloadDccAsset(
   const hash = createHash('sha256');
   let size = 0;
   async function* chunks() {
-    for await (const chunk of request(tool, `v${version}/${asset.name}`, asset.size, 20 * 60_000)) {
+    const stream = asset === TEMP_MAYA_CORE ? temporaryCoreBytes()
+      : request(tool, `v${version}/${asset.name}`, asset.size, 20 * 60_000);
+    for await (const chunk of stream) {
       size += chunk.length;
+      if (size > asset.size) throw new RangeError('发布文件超出预期大小');
       hash.update(chunk);
       onBytes(chunk.length);
       yield chunk;
@@ -109,6 +153,6 @@ export async function downloadDccAsset(
   if (size !== asset.size || hash.digest('hex') !== asset.sha256) {
     throw new Error(`${asset.name} 下载校验失败`);
   }
-  // 离线安装程序会再校验一次，校验值只取自已验签清单。
+  // 离线安装程序会再校验一次，校验值取自已验签清单或 Hub 内置的固定摘要。
   await writeFile(file + '.sha256', `${asset.sha256}  ${asset.name}\n`, { flag: 'wx' });
 }

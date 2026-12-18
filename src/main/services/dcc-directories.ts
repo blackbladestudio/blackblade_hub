@@ -53,6 +53,9 @@ export function validateDccDirectory(root: string, hub: string, current: string)
 
 // 官方脚本会替换这些子目录。拒绝覆盖已有的无关内容、链接或未完成的备份。
 export function checkDccDestination(root: string, includesLegacy: boolean): void {
+  if (existsSync(path.join(root, '.git')) || existsSync(path.join(root, 'Maya', '.git'))) {
+    throw new Error('此目录是 Git 工作区，请点击「更改」选择独立的安装位置。');
+  }
   const targets = ['Maya', ...(includesLegacy ? ['LegacyHH'] : [])];
   for (const name of ['', ...targets.flatMap(dir => [dir, dir + '.staging', dir + '.prev'])]) {
     const dir = path.join(root, name);

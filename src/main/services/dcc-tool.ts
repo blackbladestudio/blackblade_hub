@@ -6,7 +6,10 @@ import { promisify } from 'node:util';
 import type { DccTool } from '../../types/dcc-tools';
 import type { DccToolStatus } from '../../types/ipc';
 import { compareVersions } from './assethive';
-import { downloadDccAsset, getDccInstaller, getDccRelease, type DccRelease } from './dcc-distribution';
+import {
+  downloadDccAsset, getDccInstaller, getDccRelease, type DccRelease,
+  TEMP_MAYA_CORE, TEMP_MAYA_VERSION, temporaryCoreAvailable,
+} from './dcc-distribution';
 import { checkDccDestination, relinkLegacy } from './dcc-directories';
 
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -71,13 +74,21 @@ export function selectDccRelease(release: DccRelease, local: ReturnType<typeof r
   return { status, files };
 }
 
-export type DccPlan = ReturnType<typeof selectDccRelease>;
+export type DccPlan = ReturnType<typeof selectDccRelease> & { studioVersion?: string };
 
 export async function checkDccTool(tool: DccTool, paths: DccPaths): Promise<DccPlan> {
   const local = readInstallation(paths);
   try {
     const release = await getDccRelease(tool);
-    return selectDccRelease(release, local);
+    const studio = selectDccRelease(release, local);
+    // 仅为当前已验签的内网版本提供过渡包。内网发布新版后自动恢复完全内网分发。
+    if (tool.id === 'zion-maya' && release.version === '1.3.0' && release.legacyVersion === '1.0.1' &&
+        (!local.version || compareVersions(local.version, TEMP_MAYA_VERSION) <= 0) && await temporaryCoreAvailable()) {
+      const legacy = release.assets.find(asset => asset.name.includes('LegacyHH'))!;
+      const plan = selectDccRelease({ ...release, version: TEMP_MAYA_VERSION, assets: [TEMP_MAYA_CORE, legacy] }, local);
+      return { ...plan, studioVersion: release.version };
+    }
+    return studio;
   } catch (error) {
     return {
       files: [],
@@ -111,13 +122,14 @@ export async function installDccTool(
   try {
     progress('正在验证安装程序', 0);
     const script = path.join(dir, 'install.ps1');
-    await writeFile(script, await getDccInstaller(tool, status.latestVersion));
-    // 只下载确认时的版本，使用对应的签名清单校验，避免安装期间版本发生变化。
+    const studioVersion = plan.studioVersion ?? status.latestVersion;
+    await writeFile(script, await getDccInstaller(tool, studioVersion));
+    // 只下载确认时的版本，安装期间不重新选择来源或降级。
     await writeFile(path.join(dir, 'release.json'), JSON.stringify({ version: status.latestVersion }));
     let received = 0;
     let last = -1;
     for (const file of files) {
-      await downloadDccAsset(tool, status.latestVersion, file, path.join(dir, file.name), count => {
+      await downloadDccAsset(tool, studioVersion, file, path.join(dir, file.name), count => {
         received += count;
         const percent = Math.floor(90 * received / status.downloadBytes);
         if (percent === last) return;

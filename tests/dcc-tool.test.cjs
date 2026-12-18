@@ -119,6 +119,59 @@ test('仅接受受信公钥签发的内网清单，篡改版本或更换签名�
   assert.deepEqual(requests, ['latest.json', 'latest.json', 'latest.json']);
 });
 
+test('临时核心包只覆盖指定内网版本，保留内网安装脚本和资源库，GitHub 不可用时不降级', async t => {
+  const { paths, register, write } = fixture(t);
+  const dist = require('../dist/main/services/dcc-distribution.js');
+  let catalog = release();
+  t.mock.method(dist, 'getDccRelease', async () => catalog);
+  const cdn = 'https://release-assets.githubusercontent.com/asset';
+  let redirect = cdn;
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push([String(url), options.method, options.redirect, options.headers]);
+    if (String(url) === cdn) {
+      return new Response(options.method === 'HEAD' ? null : Buffer.alloc(1670439),
+        { headers: { 'content-length': '1670439' } });
+    }
+    return new Response(null, { status: 302, headers: { location: redirect } });
+  });
+  const url = 'https://github.com/blackbladestudio/ZionDCCTools/releases/download/v1.4.6/ZionDCCTools-Maya-1.4.6-win64.zip';
+  const fresh = await checkDccTool(tool, paths);
+  assert.deepEqual(calls, [[url, 'HEAD', 'manual', undefined], [cdn, 'HEAD', 'error', undefined]]);
+  assert.equal(fresh.studioVersion, '1.3.0');
+  assert.equal(fresh.status.latestVersion, '1.4.6');
+  assert.equal(fresh.status.downloadBytes, 1670439 + 100);
+  assert.equal(fresh.files[1], catalog.assets[1]);
+  register('1.3.0');
+  write(path.join(paths.root, 'LegacyHH', 'files', 'deploy', 'database.db'));
+  const update = await checkDccTool(tool, paths);
+  assert.equal(update.status.action, 'update');
+  assert.deepEqual(update.files, [dist.TEMP_MAYA_CORE]);
+  const file = path.join(paths.temp, 'bad.zip');
+  await assert.rejects(downloadDccAsset(tool, update.studioVersion, update.files[0], file, () => {}), /校验失败/);
+  assert.deepEqual(calls.slice(-2), [[url, 'GET', 'manual', undefined], [cdn, 'GET', 'error', undefined]]);
+  assert.equal(fs.existsSync(file + '.sha256'), false);
+  redirect = 'https://example.org/asset';
+  register('1.4.6');
+  const fallback = await checkDccTool(tool, paths);
+  assert.equal(fallback.status.latestVersion, '1.3.0');
+  assert.equal(fallback.status.action, null);
+  assert.equal(calls.length, 7);
+  catalog = release('1.4.7');
+  const newer = await checkDccTool(tool, paths);
+  assert.equal(newer.status.latestVersion, '1.4.7');
+  assert.equal(newer.status.action, 'update');
+  assert.equal(newer.studioVersion, undefined);
+  assert.equal(calls.length, 7);
+});
+
+test('不覆盖已注册的 Git 源码目录或工作树', t => {
+  const { paths, register, write } = fixture(t);
+  register('1.3.0');
+  write(path.join(paths.root, '.git'), 'gitdir: other');
+  assert.throws(() => checkDccDestination(paths.root, false), /Git 工作区/);
+});
+
 test('内网离线时保留本机版本，提示连接 VPN，无外网回退', async t => {
   const { paths, register } = fixture(t);
   register('1.1.2');
