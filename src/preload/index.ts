@@ -66,7 +66,7 @@ const api: StudioHubAPI = {
 
   // Updater
   updaterCheck: () => ipcRenderer.invoke('updater:check'),
-  updaterDownloadAndInstall: () => ipcRenderer.invoke('updater:download-and-install'),
+  updaterDownloadAndInstall: version => ipcRenderer.invoke('updater:download-and-install', version),
 
   // UGS
   ugsCheckInstalled: () => ipcRenderer.invoke('ugs:check-installed'),

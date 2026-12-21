@@ -148,9 +148,19 @@ body {
   }
 }
 
-#update-indicator {
-  animation: glowPulse 1.5s ease-in-out infinite;
+#btn-check-update {
+  width: auto;
+  padding: 0 10px;
+  gap: 7px;
+  font-size: 12px;
+  white-space: nowrap;
 }
+#btn-check-update:disabled { cursor: progress; }
+#btn-check-update.available {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+#btn-check-update.available svg { animation: glowPulse 1.5s ease-in-out infinite; }
 
 /* ─── Header ─── */
 header {

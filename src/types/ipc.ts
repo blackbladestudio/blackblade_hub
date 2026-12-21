@@ -187,7 +187,7 @@ export interface StudioHubAPI {
 
   // Updater
   updaterCheck(): Promise<{ available: boolean; currentVersion: string; updateInfo?: { version: string; notes: string; url: string; date: string }; error?: string }>;
-  updaterDownloadAndInstall(): Promise<{ success: boolean; error?: string }>;
+  updaterDownloadAndInstall(version: string): Promise<{ success: boolean; error?: string }>;
 
   // UGS
   ugsCheckInstalled(): Promise<{ installed: boolean; path: string | null }>;

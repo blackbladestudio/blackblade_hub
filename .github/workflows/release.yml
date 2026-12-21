@@ -39,6 +39,7 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($env:RELEASE_TAG -cne "v$version") { throw 'Tag does not match package.json' }
       - run: npm ci
+      - run: npm test
       - run: npm run dist -- --publish never
       - uses: actions/upload-artifact@v4
         with:
@@ -60,6 +61,13 @@ jobs:
         with:
           name: installer
       - run: |
-          installer="BlackBlade Hub Setup ${RELEASE_TAG#v}.exe"
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          installer="BlackBlade.Hub.Setup.$version.exe"
+          mv "BlackBlade Hub Setup $version.exe" "$installer"
           test -s "$installer"
-          gh release create "$RELEASE_TAG" "$installer" --verify-tag --generate-notes --title "Studio Hub ${RELEASE_TAG#v}"
+          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$RELEASE_TAG" --jq '.body' > notes.md
+          jq -n --arg version "$version" --arg name "$installer" --rawfile notes notes.md \
+            --arg sha256 "$(sha256sum "$installer" | cut -d' ' -f1)" --argjson size "$(stat -c%s "$installer")" \
+            '{version: $version, name: $name, size: $size, sha256: $sha256, notes: $notes[0:4000]}' > hub-update.json
+          gh release create "$RELEASE_TAG" "$installer" hub-update.json --verify-tag --notes-file notes.md --title "Studio Hub $version"
