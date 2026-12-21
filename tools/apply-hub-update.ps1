@@ -39,7 +39,10 @@ try {
       [IO.Path]::GetFileName($Exe) -ne 'BlackBladeHub.exe') { throw 'Not a current-user installation' }
   if (Test-Path -LiteralPath $backup) { throw 'Stale backup directory' }
   $lock = [IO.File]::Open($Installer, 'Open', 'Read', 'Read')
-  if ((Get-FileHash -InputStream $lock -Algorithm SHA256).Hash -ne $Digest) { throw 'Installer hash mismatch' }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $actual = [BitConverter]::ToString($sha.ComputeHash($lock)).Replace('-', '') }
+  finally { $sha.Dispose() }
+  if ($actual -ne $Digest) { throw 'Installer hash mismatch' }
   Copy-HubFiles $root $backup
   [Console]::WriteLine('READY')
   for ($i = 0; $i -lt 100 -and !(Test-Path -LiteralPath $approval); $i++) { Start-Sleep -Milliseconds 100 }

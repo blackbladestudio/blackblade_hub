@@ -41,7 +41,8 @@ export async function applyUpdate(pending: Pending, mode: Restart, win: BrowserW
     const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', script, '-ParentId', String(process.pid), '-Exe', app.getPath('exe'),
       '-Installer', pending.file, '-Digest', info.sha256, '-Version', info.version, '-Restore', state],
-      { cwd: dir, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      { cwd: dir, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+        env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PSModulePath$/i.test(key))) });
     // The helper waits for explicit authorization AND process termination before installing.
     await new Promise<void>((resolve, reject) => {
       const fail = () => reject(new Error('无法准备静默安装，请确认 Hub 为当前用户安装，且有足够的磁盘空间。'));
