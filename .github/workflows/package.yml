@@ -19,7 +19,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - run: npm test
       - run: npm run dist -- --publish never
+      - name: Verify silent upgrade and DCC preservation
+        run: ./scripts/test-hub-upgrade.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Studio-Hub-Windows-x64

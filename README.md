@@ -374,8 +374,15 @@ signtool sign /f cert.pfx /p PASSWORD /tr http://timestamp.example.com/tsa /td S
 
 ### Hub 自动更新
 
-从 v2.3.2 起，Hub 启动时通过 [GitHub 最新正式版](https://github.com/blackbladestudio/blackblade_hub/releases/latest) 的网页跳转检查版本。右上角「检查 Hub 更新」始终可见，网络恢复后可点击重试。发现新版会显示版本号，确认后才下载并启动安装程序。
+从 v2.4.0 起，Windows 安装版会在启动时以及每 2 小时通过 [GitHub 最新正式版](https://github.com/blackbladestudio/blackblade_hub/releases/latest) 检查更新。默认后台下载，失败后从 5 分钟开始逐步延长重试间隔，最长 2 小时。公开仓库无需令牌。
 
-发布工作流为每个正式版生成 `hub-update.json` 和对应的 Windows 安装包。客户端固定本次确认的版本并校验文件大小和 SHA-256。公开下载无需 GitHub API 或令牌。仅当公开地址返回 404 且设置了 `STUDIO_HUB_GITHUB_TOKEN` 时，才尝试通过已认证的 API 读取私有仓库。
+- Hub 在前台时不会自动重启。最小化或收到托盘满 5 分钟，且没有正在处理的同步、安装或脚本任务时，Hub 才会尝试静默安装。托盘菜单「退出」也会应用已就绪的更新，随后保持退出。关机和注销不会主动触发安装。
+- 「设置 → Hub 自动更新」可分别控制检查、下载、空闲安装和恢复窗口状态。关闭自动检查或下载会同时暂停无人值守安装。关闭窗口恢复后，空闲安装完成后保持退出。
+- 右上角始终保留检查和重试入口。手动确认后会使用已验证的下载，退出 Hub 并重新启动。静默安装仅支持当前用户的标准安装，可保留自定义路径。其他部署方式请从正式版页面下载升级。
+- 升级 v2.3.2 客户端时仍需手动确认一次。Maya 工具集继续单独在 DCC Tool 中更新。
 
-若旧版受 API 限流影响且看不到更新按钮，请先从上面的正式版页面下载并运行一次 `BlackBlade.Hub.Setup.*.exe`。
+#### 发布维护
+
+工作流生成 `hub-update.json` 和安装包。发布任务用 GitHub Actions Secret `HUB_UPDATE_SIGNING_KEY_V1` 签署版本、文件名、字节数、SHA-256 和发布说明。验签使用 `src/main/services/hub-signing-key.json` 中的 Ed25519 公钥。该签名只用于 Hub 更新清单，不是 Windows Authenticode 签名。保护有权修改 Actions 和发布标签的账号，轮换密钥前需先下发兼容新公钥的客户端。
+
+客户端在下载和安装前核对文件，助手在退出前备份 Hub 程序文件，跳过同级的 DCC 和用户目录。如安装程序返回失败会尝试恢复备份，并停止自动重试该摘要。已下载文件和备份位于用户数据目录下的 `hub-updates`，启动时清理超过一天的旧下载。

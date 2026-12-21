@@ -23,7 +23,7 @@ export function initHubUpdater(): void {
       }
       const prompt = '更新 Hub 至 v' + info.version;
       display(prompt, '发现新版本，点击检查并更新 Hub', true);
-      if (!manual || !confirm([prompt + '？', info.notes].filter(Boolean).join('\n\n'))) return;
+      if (!manual || !confirm([prompt + '？Hub 将退出并在更新后重新启动。', info.notes].filter(Boolean).join('\n\n'))) return;
       display('正在下载安装包…');
       const result = await window.studioHub.updaterDownloadAndInstall(info.version);
       if (!result.success) throw new Error(result.error || '下载安装包失败');
@@ -38,5 +38,12 @@ export function initHubUpdater(): void {
   }
 
   button.addEventListener('click', () => void check(true));
-  void check(false);
+  window.studioHub.onHubUpdate(({ phase, version }) => {
+    if (button.disabled) return;
+    if (phase === 'downloading') display('正在下载 Hub 更新…', '后台下载中，点击可手动更新');
+    else if (phase === 'available' || phase === 'ready') {
+      display('更新 Hub 至 v' + version, phase === 'ready' ? '已下载，点击立即更新' : '点击检查并更新', true);
+    } else if (phase === 'error') display('重试 Hub 更新', '后台更新未完成，点击重试');
+    else display('检查 Hub 更新');
+  });
 }

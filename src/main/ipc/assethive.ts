@@ -1,3 +1,4 @@
+import { tracked } from '../services/hub-activity';
 import { BrowserWindow, ipcMain } from 'electron';
 import { execFile, spawn } from 'child_process';
 import fs from 'fs';
@@ -185,6 +186,6 @@ export async function launchAssetHive(): Promise<LaunchResult> {
 export function registerAssetHiveHandlers(getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle('assethive:get-status', getAssetHiveStatus);
   ipcMain.handle('assethive:get-release', getAssetHiveReleaseStatus);
-  ipcMain.handle('assethive:install', () => installAssetHive(getMainWindow));
+  ipcMain.handle('assethive:install', tracked(() => installAssetHive(getMainWindow)));
   ipcMain.handle('assethive:launch', launchAssetHive);
 }

@@ -187,6 +187,7 @@ export interface StudioHubAPI {
 
   // Updater
   updaterCheck(): Promise<{ available: boolean; currentVersion: string; updateInfo?: { version: string; notes: string; url: string; date: string }; error?: string }>;
+  onHubUpdate(callback: (event: {phase: string; version?: string}) => void): void;
   updaterDownloadAndInstall(version: string): Promise<{ success: boolean; error?: string }>;
 
   // UGS

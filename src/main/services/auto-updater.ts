@@ -1,7 +1,8 @@
-import { app, shell } from 'electron';
-import { createHash } from 'node:crypto';
+import { app } from 'electron';
+import signingKey from './hub-signing-key.json';
+import { createHash, verify } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -95,8 +96,10 @@ async function download(url: string, signal: AbortSignal, authenticated = false)
   return fetch(target, { redirect: 'error', signal });
 }
 
-async function readManifest(version: string, signal: AbortSignal): Promise<UpdateInfo> {
-  const response = await download(`${WEB}/download/v${version}/hub-update.json`, signal);
+async function readManifest(version: string, signal: AbortSignal, privateAsset?: number): Promise<UpdateInfo> {
+  const response = privateAsset
+    ? await download(`${API}${RELEASES}/assets/${privateAsset}`, signal, true)
+    : await download(`${WEB}/download/v${version}/hub-update.json`, signal);
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel();
     throw new Error(`无法读取 Hub 更新清单（HTTP ${response.status}），请稍后重试。`);
@@ -114,6 +117,11 @@ async function readManifest(version: string, signal: AbortSignal): Promise<Updat
       typeof manifest.sha256 !== 'string' || !/^[a-f\d]{64}$/.test(manifest.sha256)) {
     throw new Error('Hub 更新清单与发布版本不匹配或缺少校验值');
   }
+  const payload = JSON.stringify(['BlackBladeHub/windows-x64', version, manifest.name, manifest.size,
+    manifest.sha256, manifest.notes]);
+  if (typeof manifest.signature !== 'string' || !verify(null, Buffer.from(payload), {
+    key: Buffer.from(signingKey.publicKey, 'base64'), format: 'der', type: 'spki',
+  }, Buffer.from(manifest.signature, 'base64'))) throw new Error('Hub 更新清单签名无效');
   return {
     version, size: manifest.size, sha256: manifest.sha256, url: installerUrl(version), date: '',
     notes: typeof manifest.notes === 'string' ? manifest.notes.trim().slice(0, 4000) : '',
@@ -131,8 +139,16 @@ async function latest(current: string, signal: AbortSignal): Promise<UpdateInfo 
       await api.body?.cancel();
       throw new Error(`无法读取私有 Hub 版本（HTTP ${api.status}）`);
     }
-    const info = parseRelease(await api.json());
-    return isNewer(info.version, current) ? info : undefined;
+    const release = await api.json() as any;
+    const info = parseRelease(release);
+    if (!isNewer(info.version, current)) return;
+    const metadata = release.assets.filter((a: any) => a.name === 'hub-update.json');
+    if (metadata.length !== 1 || !Number.isSafeInteger(metadata[0].id) || metadata[0].id <= 0) {
+      throw new Error('缺少 Hub 更新清单');
+    }
+    const signed = await readManifest(info.version, signal, metadata[0].id);
+    if (signed.size !== info.size || signed.sha256 !== info.sha256) throw new Error('Hub 安装包与签名不符');
+    return { ...signed, url: info.url };
   }
   if (response.status !== 302) throw new Error(`无法检查 Hub 更新（HTTP ${response.status}），请稍后重试。`);
   const prefix = WEB + '/tag/v';
@@ -155,7 +171,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 
 let downloading = false;
 
-export async function downloadAndInstall(status: UpdateStatus): Promise<void> {
+export async function downloadInstaller(status: UpdateStatus): Promise<string> {
   const info = status.updateInfo;
   if (!status.available || !info) throw new Error('没有可用更新');
   if (downloading) throw new Error('正在下载更新');
@@ -174,7 +190,9 @@ export async function downloadAndInstall(status: UpdateStatus): Promise<void> {
       throw new Error(`GitHub 安装包下载失败：HTTP ${response.status}`);
     }
 
-    tempDir = await mkdtemp(path.join(app.getPath('temp'), 'studio-hub-update-'));
+    const cache = path.join(app.getPath('userData'), 'hub-updates');
+    await mkdir(cache, { recursive: true });
+    tempDir = await mkdtemp(path.join(cache, 'download-'));
     const tempPath = path.join(tempDir, 'Studio-Hub-Setup.exe');
     const hash = createHash('sha256');
     let bytes = 0;
@@ -189,11 +207,10 @@ export async function downloadAndInstall(status: UpdateStatus): Promise<void> {
     if (bytes !== info.size || hash.digest('hex') !== info.sha256) {
       throw new Error('安装包校验失败');
     }
-    const error = await shell.openPath(tempPath);
-    if (error) throw new Error(error);
     tempDir = undefined;
+    return tempPath;
   } finally {
     downloading = false;
-    if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    if (tempDir) await rm(tempDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
   }
 }

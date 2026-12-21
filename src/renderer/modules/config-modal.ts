@@ -1,5 +1,5 @@
 import type { AppConfig, ToolEntry } from '../../types/config';
-import { DEFAULT_P4_SERVER } from '../../types/config';
+import { DEFAULT_P4_SERVER, DEFAULT_UPDATES, type UpdatePreferences } from '../../types/config';
 import { toast, escHtml } from '../utils';
 
 let onConfigSaved: ((config: AppConfig) => void) | null = null;
@@ -119,6 +119,9 @@ async function refreshP4Workspaces(): Promise<void> {
 
 // 将当前配置预填到表单，避免打开配置面板时从空到填充的闪烁
 export function prefillConfigForm(config: AppConfig): void {
+  for (const key of Object.keys(DEFAULT_UPDATES) as (keyof UpdatePreferences)[]) {
+    (document.getElementById('hub-' + key) as HTMLInputElement).checked = config.updates?.[key] ?? DEFAULT_UPDATES[key];
+  }
   (document.getElementById('cfg-uproject') as HTMLInputElement).value = config.uprojectPath || '';
   const p4 = config.perforce || { server: DEFAULT_P4_SERVER, userName: '', workspace: '' };
   (document.getElementById('cfg-p4-server') as HTMLInputElement).value = p4.server || DEFAULT_P4_SERVER;
@@ -239,6 +242,8 @@ async function persistConfig(): Promise<AppConfig> {
   const prev = getConfigRef!();
   const newCfg: AppConfig = {
     ...prev,
+    updates: Object.fromEntries(Object.keys(DEFAULT_UPDATES).map(key =>
+      [key, (document.getElementById('hub-' + key) as HTMLInputElement).checked])) as unknown as UpdatePreferences,
     uprojectPath: (document.getElementById('cfg-uproject') as HTMLInputElement).value.trim(),
     perforce: {
       server: (document.getElementById('cfg-p4-server') as HTMLInputElement).value.trim() || DEFAULT_P4_SERVER,

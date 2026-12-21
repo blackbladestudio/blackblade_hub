@@ -1,3 +1,4 @@
+import { tracked } from '../services/hub-activity';
 import { ipcMain, dialog, BrowserWindow, shell } from 'electron';
 import { loadConfig } from '../config';
 import * as minioClient from '../services/minio-client';
@@ -52,7 +53,7 @@ export function registerLauncherHandlers(getMainWindow: () => BrowserWindow | nu
     }
   });
 
-  ipcMain.handle('launcher:install', async (_event, variant: GameVariant, objectKey?: string) => {
+  ipcMain.handle('launcher:install', tracked(async (_event, variant: GameVariant, objectKey?: string) => {
     try {
       const config = loadConfig();
       if (!config.minio?.endpoint) return { success: false, error: 'MinIO 未配置' };
@@ -74,7 +75,7 @@ export function registerLauncherHandlers(getMainWindow: () => BrowserWindow | nu
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
-  });
+  }));
 
   ipcMain.handle('launcher:launch', async (_event, variant: GameVariant) => {
     try {
@@ -163,7 +164,7 @@ export function registerLauncherHandlers(getMainWindow: () => BrowserWindow | nu
     }
   });
 
-  ipcMain.handle('launcher:sync-variant', async (_event, variant: GameVariant, objectKey?: string) => {
+  ipcMain.handle('launcher:sync-variant', tracked(async (_event, variant: GameVariant, objectKey?: string) => {
     try {
       const config = loadConfig();
       if (!config.minio?.endpoint) return { success: false, error: 'MinIO 未配置' };
@@ -189,7 +190,7 @@ export function registerLauncherHandlers(getMainWindow: () => BrowserWindow | nu
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
-  });
+  }));
 
   ipcMain.handle('launcher:force-check-updates', async (_event, variant?: GameVariant, objectKey?: string) => {
     try {

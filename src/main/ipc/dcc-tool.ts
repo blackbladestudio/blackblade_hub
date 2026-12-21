@@ -1,3 +1,4 @@
+import { tracked } from '../services/hub-activity';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -56,7 +57,7 @@ export function registerDccToolHandlers(): void {
     }
   });
 
-  ipcMain.handle('dcc-tool:install', async (event, id: string, version: string, installDir: string): Promise<ScriptResult | null> => {
+  ipcMain.handle('dcc-tool:install', tracked(async (event, id: string, version: string, installDir: string): Promise<ScriptResult | null> => {
     const tool = DCC_TOOLS.find(item => item.id === id);
     const pending = plans.get(id);
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -93,5 +94,5 @@ export function registerDccToolHandlers(): void {
     } finally {
       busy.delete(id);
     }
-  });
+  }));
 }

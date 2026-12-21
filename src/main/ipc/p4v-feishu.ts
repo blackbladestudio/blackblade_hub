@@ -1,3 +1,4 @@
+import { tracked } from '../services/hub-activity';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -20,7 +21,7 @@ async function status(): Promise<P4vPluginStatus> {
 export function registerP4vPlugin(): void {
   let busy = false;
   ipcMain.handle('p4v-feishu:status', status);
-  ipcMain.handle('p4v-feishu:manage', async (event): Promise<ScriptResult> => {
+  ipcMain.handle('p4v-feishu:manage', tracked(async (event): Promise<ScriptResult> => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || busy) return {success:false, error:'另一个安装窗口正在处理，请稍后再试。'};
     busy = true;
@@ -44,5 +45,5 @@ export function registerP4vPlugin(): void {
     } catch (error) {
       return {success:false,error:error instanceof Error ? error.message : '无法管理 P4V 插件。'};
     } finally { busy = false; }
-  });
+  }));
 }

@@ -41,6 +41,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run dist -- --publish never
+      - name: Verify silent upgrade and DCC preservation
+        run: ./scripts/test-hub-upgrade.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: installer
@@ -60,7 +62,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: installer
-      - run: |
+      - name: Prepare release metadata
+        run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
           installer="BlackBlade.Hub.Setup.$version.exe"
@@ -70,4 +73,23 @@ jobs:
           jq -n --arg version "$version" --arg name "$installer" --rawfile notes notes.md \
             --arg sha256 "$(sha256sum "$installer" | cut -d' ' -f1)" --argjson size "$(stat -c%s "$installer")" \
             '{version: $version, name: $name, size: $size, sha256: $sha256, notes: $notes[0:4000]}' > hub-update.json
-          gh release create "$RELEASE_TAG" "$installer" hub-update.json --verify-tag --notes-file notes.md --title "Studio Hub $version"
+      - name: Sign Hub update
+        env:
+          HUB_UPDATE_SIGNING_KEY: ${{ secrets.HUB_UPDATE_SIGNING_KEY_V1 }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
+          const file = 'hub-update.json';
+          const data = JSON.parse(readFileSync(file, 'utf8'));
+          const key = createPrivateKey({key: Buffer.from(process.env.HUB_UPDATE_SIGNING_KEY, 'base64'), type:'pkcs8', format:'der'});
+          const spki = createPublicKey(key).export({format:'der', type:'spki'}).toString('base64');
+          if (spki !== 'MCowBQYDK2VwAyEA4aj80D0HN+R90G4liBo0t2GQLnxpsCM+x2Pke1XWSZ4=') throw Error('Signing key mismatch');
+          const payload = JSON.stringify(['BlackBladeHub/windows-x64', data.version, data.name, data.size, data.sha256, data.notes]);
+          data.signature = sign(null, Buffer.from(payload), key).toString('base64');
+          writeFileSync(file, JSON.stringify(data));
+          JS
+      - name: Publish verified installer and signed metadata
+        run: |
+          version="${RELEASE_TAG#v}"
+          gh release create "$RELEASE_TAG" "BlackBlade.Hub.Setup.$version.exe" hub-update.json --verify-tag --notes-file notes.md --title "Studio Hub $version"

@@ -1,3 +1,4 @@
+import { tracked } from '../services/hub-activity';
 import { ipcMain, BrowserWindow } from 'electron';
 import { spawn } from 'child_process';
 import path from 'path';
@@ -8,7 +9,7 @@ import type { ScriptResult } from '../../types/ipc';
 export function registerScriptHandlers(getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'run-script',
-    (_event: Electron.IpcMainInvokeEvent, scriptPath: string): Promise<ScriptResult> => {
+    tracked((_event: Electron.IpcMainInvokeEvent, scriptPath: string): Promise<ScriptResult> => {
       return new Promise((resolve) => {
         const win = getMainWindow();
         const resolved = resolvePath(scriptPath);
@@ -60,6 +61,6 @@ export function registerScriptHandlers(getMainWindow: () => BrowserWindow | null
           resolve({ success: false, error: err.message });
         });
       });
-    },
+    }),
   );
 }

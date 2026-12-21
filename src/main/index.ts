@@ -3,10 +3,32 @@ import path from 'path';
 import { bootstrapConfig, loadConfig } from './config';
 import { registerAllHandlers } from './ipc';
 import * as gameManager from './services/game-manager';
+import { checkForUpdates, downloadInstaller } from './services/auto-updater';
+import { HubUpdates } from './services/hub-updates';
+import { hasHubWork } from './services/hub-activity';
+import { applyUpdate, cleanupDownloads, lastFailedUpdate } from './services/hub-restart';
+import { cliRunning } from './ipc/bb_cli';
+import { DEFAULT_UPDATES } from '../types/config';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let shuttingDown = false;
+
+function quitHub() {
+  isQuitting = true;
+  app.quit();
+}
+
+const preferences = () => ({ ...DEFAULT_UPDATES, ...loadConfig().updates });
+const updates = new HubUpdates({
+  preferences, check: checkForUpdates, download: downloadInstaller,
+  lastFailed: lastFailedUpdate,
+  active: () => shuttingDown || !mainWindow || mainWindow.isDestroyed() || hasHubWork() || cliRunning(),
+  hidden: () => !!mainWindow && (!mainWindow.isVisible() || mainWindow.isMinimized()),
+  notify: event => mainWindow?.webContents.send('updater:status', event),
+  apply: (pending, mode, allowed) => applyUpdate(pending, mode, mainWindow!, preferences().restoreWindow, allowed, quitHub),
+});
 
 export function getMainWindow(): BrowserWindow | null {
   return mainWindow;
@@ -37,9 +59,8 @@ function createTray(): void {
     { type: 'separator' },
     {
       label: '退出',
-      click: () => {
-        isQuitting = true;
-        app.quit();
+      click: async () => {
+        if (!await updates.onExit()) quitHub();
       },
     },
   ]);
@@ -60,7 +81,9 @@ function createTray(): void {
 }
 
 function createWindow(): void {
+  const restore = process.argv.find(arg => arg.startsWith('--hub-restore='))?.split('=')[1];
   mainWindow = new BrowserWindow({
+    show: restore !== 'tray' && restore !== 'minimized',
     width: 1280,
     height: 800,
     minWidth: 960,
@@ -79,7 +102,15 @@ function createWindow(): void {
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
-  mainWindow.webContents.openDevTools();
+  if (!app.isPackaged) mainWindow.webContents.openDevTools();
+  if (restore === 'minimized') { mainWindow.showInactive(); mainWindow.minimize(); }
+  if (restore === 'maximized') mainWindow.maximize();
+  mainWindow.on('show', () => updates.resetIdle());
+  mainWindow.on('restore', () => updates.resetIdle());
+  mainWindow.on('session-end', () => { shuttingDown = true; });
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (app.isPackaged) void updates.tick();
+  });
 
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
@@ -105,9 +136,18 @@ if (!gotTheLock) {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     bootstrapConfig();
-    registerAllHandlers(getMainWindow);
+    registerAllHandlers(getMainWindow, status => updates.installNow(status));
     createWindow();
     createTray();
+    if (app.isPackaged) {
+      void cleanupDownloads().catch(() => {});
+      let last = JSON.stringify(preferences());
+      setInterval(() => {
+        const current = JSON.stringify(preferences());
+        if (current !== last) { updates.preferencesChanged(); last = current; }
+        void updates.tick();
+      }, 30_000).unref();
+    }
 
     const config = loadConfig();
     if (config.minio?.endpoint && config.launcher?.prefix) {

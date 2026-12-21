@@ -1,7 +1,7 @@
 import { ipcMain, type WebContents } from 'electron';
 import * as autoUpdater from '../services/auto-updater';
 
-export function registerUpdaterHandlers(): void {
+export function registerUpdaterHandlers(install: (status: autoUpdater.UpdateStatus) => Promise<void>): void {
   // 下载时使用确认前主进程查到的版本、地址和摘要，不能让渲染进程提供下载地址。
   const pending = new WeakMap<WebContents, autoUpdater.UpdateStatus>();
   ipcMain.handle('updater:check', async ({ sender }) => {
@@ -18,7 +18,7 @@ export function registerUpdaterHandlers(): void {
     }
     pending.delete(sender);
     try {
-      await autoUpdater.downloadAndInstall(status);
+      await install(status);
       return { success: true };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };

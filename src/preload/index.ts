@@ -65,6 +65,7 @@ const api: StudioHubAPI = {
   launcherAbortInstall: () => ipcRenderer.invoke('launcher:abort-install'),
 
   // Updater
+  onHubUpdate: callback => { ipcRenderer.on('updater:status', (_event, data) => callback(data)); },
   updaterCheck: () => ipcRenderer.invoke('updater:check'),
   updaterDownloadAndInstall: version => ipcRenderer.invoke('updater:download-and-install', version),
 

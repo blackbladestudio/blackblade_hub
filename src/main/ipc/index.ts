@@ -13,7 +13,8 @@ import { registerAssetHiveHandlers } from './assethive';
 import { registerDccToolHandlers } from './dcc-tool';
 import { registerBuilderHandlers } from './builder';
 
-export function registerAllHandlers(getMainWindow: () => BrowserWindow | null): void {
+export function registerAllHandlers(getMainWindow: () => BrowserWindow | null,
+    install: Parameters<typeof registerUpdaterHandlers>[0]): void {
   registerConfigHandlers();
   registerWindowHandlers(getMainWindow);
   registerLaunchHandlers(getMainWindow);
@@ -21,7 +22,7 @@ export function registerAllHandlers(getMainWindow: () => BrowserWindow | null): 
   registerHordeHandlers();
   registerLauncherHandlers(getMainWindow);
   registerUgsHandlers();
-  registerUpdaterHandlers();
+  registerUpdaterHandlers(install);
   registerBbCliHandlers(getMainWindow);
   registerAssetHiveHandlers(getMainWindow);
   registerDccToolHandlers();

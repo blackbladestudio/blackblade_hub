@@ -33,7 +33,19 @@ export interface PerforceConfig {
 
 export const DEFAULT_P4_SERVER = '10.248.15.25:1666';
 
+export interface UpdatePreferences {
+  autoCheck: boolean;
+  autoDownload: boolean;
+  autoInstall: boolean;
+  restoreWindow: boolean;
+}
+
+export const DEFAULT_UPDATES: UpdatePreferences = {
+  autoCheck: true, autoDownload: true, autoInstall: true, restoreWindow: true,
+};
+
 export interface AppConfig {
+  updates?: UpdatePreferences;
   uprojectPath: string;
   perforce: PerforceConfig;
   tools: ToolEntry[];

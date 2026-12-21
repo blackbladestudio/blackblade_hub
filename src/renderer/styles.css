@@ -148,6 +148,10 @@ body {
   }
 }
 
+.hub-update-prefs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.hub-update-prefs label { color: var(--text); display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 13px; }
+.hub-update-prefs input { accent-color: var(--gold); }
+.hub-update-help { color: var(--muted); font-size: 12px; margin: 12px 0 0; line-height: 1.6; }
 #btn-check-update {
   width: auto;
   padding: 0 10px;

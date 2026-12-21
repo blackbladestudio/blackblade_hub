@@ -1,3 +1,20 @@
+!include "getProcessInfo.nsh"
+Var pid
+!macro customCheckAppRunning
+  ${If} ${Silent}
+    # A user might reopen Hub between the helper's check and the installer starting.
+    # Back out instead of invoking the default process termination loop.
+    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+    ${If} $R0 == 0
+      SetErrorLevel 32
+      Quit
+    ${EndIf}
+  ${Else}
+    !insertmacro IS_POWERSHELL_AVAILABLE
+    !insertmacro _CHECK_APP_RUNNING
+  ${EndIf}
+!macroend
+
 # 只清理 Hub 自带的文件和两个运行时目录，保留同级的 DCC 工具及用户自选目录。
 # 更新时沿用 electron-builder 的暂存和回滚逻辑，不移动工具文件。
 !macro hubRemoveFile name

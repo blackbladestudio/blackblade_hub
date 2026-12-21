@@ -7,6 +7,8 @@ import type { BbCliStatus, CliOutputMessage } from '../../types/ipc';
 let currentProcess: ChildProcess | null = null;
 let getMainWindowFn: (() => BrowserWindow | null) | null = null;
 
+export function cliRunning(): boolean { return !!currentProcess; }
+
 function sendOutput(type: CliOutputMessage['type'], msg: string): void {
   if (getMainWindowFn) {
     const win = getMainWindowFn();

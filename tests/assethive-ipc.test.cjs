@@ -40,6 +40,7 @@ function loadIpc(items, existing) {
     if (name === 'child_process') return childProcess;
     if (name === 'fs') return fakeFs;
     if (name === '../services/assethive') return service;
+    if (name === '../services/hub-activity') return require('../dist/main/services/hub-activity.js');
     if (name === '../utils') return {};
     return require(name);
   };

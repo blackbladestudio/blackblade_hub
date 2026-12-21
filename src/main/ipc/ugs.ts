@@ -1,3 +1,4 @@
+import { tracked } from '../services/hub-activity';
 import { ipcMain, shell, BrowserWindow } from 'electron';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
@@ -165,7 +166,7 @@ export function registerUgsHandlers(): void {
     await shell.openExternal(UGS_DOWNLOAD_URL);
   });
 
-  ipcMain.handle('ugs:download-and-install', async () => {
+  ipcMain.handle('ugs:download-and-install', tracked(async () => {
     const tempDir = getTempDir();
     const msiPath = path.join(tempDir, 'UnrealGameSync.msi');
 
@@ -198,14 +199,14 @@ export function registerUgsHandlers(): void {
       console.log('[UGS] Install error:', errorMsg);
       return { success: false, error: '安装失败: ' + errorMsg, path: null };
     }
-  });
+  }));
 
   /**
    * 同步 UE 项目：
    * 1. UGS sync — 更新 precompiled binaries（静默，CreateNoWindow）
    * 2. p4 sync  — 同步内容到最新（实时日志）
    */
-  ipcMain.handle('ugs:sync-project', async (_event, uprojectPath: string) => {
+  ipcMain.handle('ugs:sync-project', tracked(async (_event, uprojectPath: string) => {
     if (!uprojectPath?.trim()) {
       return { success: false, error: '未配置 UE 项目路径' };
     }
@@ -291,7 +292,7 @@ export function registerUgsHandlers(): void {
 
     sendLog('info', '[同步] 项目已更新到最新，可启动编辑器');
     return { success: true };
-  });
+  }));
 }
 
 interface SpawnResult { success: boolean; error?: string }
