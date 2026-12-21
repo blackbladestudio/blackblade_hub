@@ -41,7 +41,9 @@ export async function applyUpdate(pending: Pending, mode: Restart, win: BrowserW
     const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', script, '-ParentId', String(process.pid), '-Exe', app.getPath('exe'),
       '-Installer', pending.file, '-Digest', info.sha256, '-Version', info.version, '-Restore', state],
-      { cwd: dir, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+      // Windows PowerShell needs the inherited stdout pipe to signal READY.
+      // Release the child with unref() only after the authorization file is written.
+      { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
         env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PSModulePath$/i.test(key))) });
     // The helper waits for explicit authorization AND process termination before installing.
     await new Promise<void>((resolve, reject) => {

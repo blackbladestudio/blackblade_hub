@@ -43,10 +43,16 @@ jobs:
       - run: npm run dist -- --publish never
       - name: Verify silent upgrade and DCC preservation
         run: ./scripts/test-hub-upgrade.ps1 -Mode Upgrade
+      - name: Include release instructions when provided
+        run: |
+          $notes = "release-notes/$env:RELEASE_TAG.md"
+          if (Test-Path $notes) { Copy-Item $notes dist-package/instructions.md }
       - uses: actions/upload-artifact@v4
         with:
           name: installer
-          path: dist-package/BlackBlade Hub Setup *.exe
+          path: |
+            dist-package/BlackBlade Hub Setup *.exe
+            dist-package/instructions.md
           if-no-files-found: error
 
   publish:
@@ -69,7 +75,8 @@ jobs:
           installer="BlackBlade.Hub.Setup.$version.exe"
           mv "BlackBlade Hub Setup $version.exe" "$installer"
           test -s "$installer"
-          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$RELEASE_TAG" --jq '.body' > notes.md
+          if test -f instructions.md; then cat instructions.md > notes.md; echo >> notes.md; fi
+          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$RELEASE_TAG" --jq '.body' >> notes.md
           jq -n --arg version "$version" --arg name "$installer" --rawfile notes notes.md \
             --arg sha256 "$(sha256sum "$installer" | cut -d' ' -f1)" --argjson size "$(stat -c%s "$installer")" \
             '{version: $version, name: $name, size: $size, sha256: $sha256, notes: $notes[0:4000]}' > hub-update.json
@@ -96,12 +103,7 @@ jobs:
 
   verify:
     needs: publish
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-          persist-credentials: false
-      - name: Verify published update from the running Hub in the tray
-        run: ./scripts/test-hub-upgrade.ps1 -Mode Published
+    uses: ./.github/workflows/verify-update.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      source: refs/tags/${{ inputs.tag || github.ref_name }}

@@ -1,5 +1,8 @@
 # Run only on the disposable GitHub Windows runner, never on a developer installation.
-param([ValidateSet('Reinstall','Upgrade','Published')][string]$Mode = 'Reinstall')
+param(
+  [ValidateSet('Reinstall','Upgrade','Published')][string]$Mode = 'Reinstall',
+  [string]$PublishedTag
+)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) { throw 'Hosted CI only' }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ae78da45-63c2-5b3f-88a9-367147351b1c'
@@ -12,7 +15,12 @@ $work = Join-Path $env:RUNNER_TEMP 'staged update'
 New-Item -ItemType Directory -Path $work | Out-Null
 $initial = $setup
 $baseline = $version
-if ($Mode -ne 'Reinstall') {
+if ($Mode -eq 'Published') {
+  if ($baseline -ne '0.0.1' -or $PublishedTag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+    throw 'Expected an isolated 0.0.1 client and the target release tag'
+  }
+  $version = $PublishedTag.Substring(1)
+} elseif ($Mode -eq 'Upgrade') {
   # First shipping Hub with automatic install support. Verify before executing it.
   $baseline = '2.4.0'
   $initial = Join-Path $work 'baseline.exe'
@@ -75,7 +83,9 @@ if ($Mode -eq 'Published') {
     Write-Host "Automatic tray restart verified after $([int]$timer.Elapsed.TotalSeconds) seconds."
     return
   }
-  throw "Timed out waiting for the published update (download detected: $downloaded, old Hub exited: $($old.HasExited))"
+  $registeredVersion = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion
+  $authorized = Test-Path "$cache\download-*\proceed"
+  throw "Update timed out (download: $downloaded, authorization: $authorized, old process exited: $($old.HasExited), installed: $registeredVersion)"
 }
 
 $installer = Join-Path $work 'Studio-Hub-Setup.exe'

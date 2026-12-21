@@ -1,0 +1,47 @@
+name: Verify Studio Hub automatic update
+run-name: Verify automatic update to ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Current public release tag
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      source:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  tray:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # 2.4.0 and 2.4.1 cannot complete the PowerShell handshake. Exercise the
+      # outbound updater in the checked-out code with a lower test-only version.
+      - name: Build a disposable client without publishing it
+        run: |
+          npm version 0.0.1 --no-git-tag-version --ignore-scripts
+          if ($LASTEXITCODE) { throw 'Test version setup failed' }
+          npm run dist -- --publish never
+      - name: Verify background download, silent install and tray restart
+        run: ./scripts/test-hub-upgrade.ps1 -Mode Published -PublishedTag $env:RELEASE_TAG
