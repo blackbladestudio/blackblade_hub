@@ -171,7 +171,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
 
 let downloading = false;
 
-export async function downloadInstaller(status: UpdateStatus): Promise<string> {
+export async function downloadInstaller(status: UpdateStatus, progress?: (percent: number) => void): Promise<string> {
   const info = status.updateInfo;
   if (!status.available || !info) throw new Error('没有可用更新');
   if (downloading) throw new Error('正在下载更新');
@@ -196,11 +196,18 @@ export async function downloadInstaller(status: UpdateStatus): Promise<string> {
     const tempPath = path.join(tempDir, 'Studio-Hub-Setup.exe');
     const hash = createHash('sha256');
     let bytes = 0;
+    let reported = 0;
     await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), new Transform({
       transform(chunk: Buffer, _encoding, done) {
         bytes += chunk.length;
         if (bytes > info.size) return done(new Error('安装包超出 GitHub 公布的大小'));
         hash.update(chunk);
+        // Only the verified, closed file is ready. Leave the last step to the caller.
+        const percent = Math.min(99, Math.floor(bytes * 100 / info.size));
+        if (percent > reported) {
+          reported = percent;
+          progress?.(percent);
+        }
         done(null, chunk);
       },
     }), createWriteStream(tempPath, { flags: 'wx' }), { signal });

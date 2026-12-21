@@ -158,6 +158,18 @@ body {
   gap: 7px;
   font-size: 12px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  position: relative;
+}
+#btn-check-update::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: var(--download-progress, 0%);
+  height: 2px;
+  background: var(--gold);
+  pointer-events: none;
 }
 #btn-check-update:disabled { cursor: progress; }
 #btn-check-update.available {

@@ -46,6 +46,32 @@ test('startup stages silently, refreshes every two hours, waits for five continu
   assert.equal(runs.length, 1);
 });
 
+test('verified progress, automatic install preference and current version reach the UI', async () => {
+  const { updates, state, prefs, env } = fixture();
+  const events = [];
+  env.notify = event => events.push(event);
+  env.download = async (_status, report) => { report(47); return 'staged.exe'; };
+  prefs.autoInstall = false;
+  await updates.tick(0);
+  state.status = { available: false, currentVersion: '3.0.0' };
+  await updates.tick(120 * minute);
+  assert.deepEqual(events, [
+    { phase: 'downloading', version: '3.0.0', percent: 0 },
+    { phase: 'downloading', version: '3.0.0', percent: 47 },
+    { phase: 'ready', version: '3.0.0', autoInstall: false },
+    { phase: 'current', version: '3.0.0' },
+  ]);
+});
+
+test('a failed verification never reports ready or schedules an install', async () => {
+  const { updates, state, events, env } = fixture();
+  state.hidden = true;
+  env.download = async (_status, report) => { report(99); throw new Error('Bad digest'); };
+  await updates.tick(0);
+  assert.deepEqual(events, ['downloading', 'downloading', 'error']);
+  assert.equal(await updates.onExit(), false);
+});
+
 test('disabled settings are respected at each stage, manual install remains available', async () => {
   const { updates, prefs, state, runs } = fixture();
   prefs.autoCheck = false;

@@ -1,9 +1,9 @@
 import type { UpdatePreferences } from '../../types/config';
+import type { HubUpdateEvent } from '../../types/ipc';
 import type { UpdateStatus } from './auto-updater';
 
 export type Pending = { status: UpdateStatus; file: string };
 export type Restart = 'manual' | 'idle' | 'exit';
-export type UpdateEvent = { phase: 'available' | 'downloading' | 'ready' | 'error' | 'current'; version?: string };
 const minute = 60_000;
 
 export class HubUpdates {
@@ -20,8 +20,8 @@ export class HubUpdates {
   constructor(private readonly env: {
     preferences(): UpdatePreferences;
     check(): Promise<UpdateStatus>;
-    download(status: UpdateStatus): Promise<string>;
-    notify(event: UpdateEvent): void;
+    download(status: UpdateStatus, progress: (percent: number) => void): Promise<string>;
+    notify(event: HubUpdateEvent): void;
     active(): boolean;
     hidden(): boolean;
     lastFailed(): string;
@@ -36,7 +36,10 @@ export class HubUpdates {
       return this.preparing.promise;
     }
     this.staged = undefined;
-    const promise = this.env.download(status).then(file => {
+    const version = status.updateInfo!.version;
+    const progress = (percent: number) => this.env.notify({ phase: 'downloading', version, percent });
+    progress(0);
+    const promise = this.env.download(status, progress).then(file => {
       this.staged = { status, file };
       return this.staged;
     }).finally(() => { this.preparing = undefined; });
@@ -98,13 +101,13 @@ export class HubUpdates {
         if (status.error) throw new Error(status.error);
         const info = status.updateInfo;
         if (this.staged?.status.updateInfo?.sha256 !== info?.sha256) this.staged = undefined;
-        if (!status.available || !info) this.env.notify({ phase: 'current' });
+        if (!status.available || !info) this.env.notify({ phase: 'current', version: status.currentVersion });
         else if (!this.env.preferences().autoDownload || this.blocked === info.sha256 || this.env.lastFailed() === info.sha256) {
           this.env.notify({ phase: 'available', version: info.version });
         } else {
-          this.env.notify({ phase: 'downloading', version: info.version });
           await this.prepare(status);
-          this.env.notify({ phase: 'ready', version: info.version });
+          const { autoCheck, autoDownload, autoInstall } = this.env.preferences();
+          this.env.notify({ phase: 'ready', version: info.version, autoInstall: autoCheck && autoDownload && autoInstall });
         }
         this.next = now + 120 * minute;
         this.failures = 0;

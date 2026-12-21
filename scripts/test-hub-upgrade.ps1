@@ -16,17 +16,17 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $initial = $setup
 $baseline = $version
 if ($Mode -eq 'Published') {
-  if ($baseline -ne '0.0.1' -or $PublishedTag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
-    throw 'Expected an isolated 0.0.1 client and the target release tag'
-  }
+  if ($PublishedTag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a release tag' }
   $version = $PublishedTag.Substring(1)
-} elseif ($Mode -eq 'Upgrade') {
-  # First shipping Hub with automatic install support. Verify before executing it.
-  $baseline = '2.4.0'
+}
+if ($Mode -ne 'Reinstall') {
+  # Use the first released client with a working Windows update handoff.
+  $baseline = '2.4.2'
+  if ([version]$version -le [version]$baseline) { throw 'Expected a newer target version' }
   $initial = Join-Path $work 'baseline.exe'
   $url = "https://github.com/blackbladestudio/blackblade_hub/releases/download/v$baseline/BlackBlade.Hub.Setup.$baseline.exe"
   curl.exe --fail --silent --show-error --location --retry 3 --proto '=https' --output $initial $url
-  if ($LASTEXITCODE -or (Get-FileHash $initial).Hash -ne '83ed1d69f951fa6d71943f2f33be647cbb159574b73607ac1f590ce86314250f') {
+  if ($LASTEXITCODE -or (Get-FileHash $initial).Hash -ne '7b2b158786e8edacbc1320c245a469325039bb73a9557e0d2258624be48f02f3') {
     throw 'Cannot verify the baseline installer'
   }
 }

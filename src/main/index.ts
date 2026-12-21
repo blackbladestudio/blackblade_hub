@@ -26,7 +26,11 @@ const updates = new HubUpdates({
   lastFailed: lastFailedUpdate,
   active: () => shuttingDown || !mainWindow || mainWindow.isDestroyed() || hasHubWork() || cliRunning(),
   hidden: () => !!mainWindow && (!mainWindow.isVisible() || mainWindow.isMinimized()),
-  notify: event => mainWindow?.webContents.send('updater:status', event),
+  notify: event => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('updater:status', event);
+    }
+  },
   apply: (pending, mode, allowed) => applyUpdate(pending, mode, mainWindow!, preferences().restoreWindow, allowed, quitHub),
 });
 

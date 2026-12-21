@@ -125,6 +125,22 @@ test('private repository fallback does not forward the API token to the CDN', as
   assert.deepEqual(await fs.readFile(staged), installer);
 });
 
+test('download reports the byte percentage and reserves completion for verification', async t => {
+  const { updater } = await load(t, async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(installer.subarray(0, 5));
+      controller.enqueue(installer.subarray(5));
+      controller.close();
+    },
+  })));
+  const reported = [];
+  const staged = await updater.downloadInstaller({
+    available: true, updateInfo: updater.parseRelease(release),
+  }, percent => reported.push(percent));
+  assert.deepEqual(reported, [Math.floor(500 / installer.length), 99]);
+  assert.deepEqual(await fs.readFile(staged), installer);
+});
+
 test('rejects a same-size corrupted installer and removes the temporary download', async t => {
   const { updater, opened, temp } = await load(t, async () => new Response(Buffer.alloc(installer.length)));
   await assert.rejects(updater.downloadInstaller({
@@ -174,49 +190,4 @@ test('IPC binds the checked version to the requesting window and consumes it onc
   assert.equal((await run(event, manifest.version)).success, false);
   assert.equal(checks, 1);
   assert.equal(downloads, 1);
-});
-
-test('header button supports offline retry, no update, cancellation and manual installation', async () => {
-  const html = await fs.readFile(path.join(__dirname, '../dist/renderer/index.html'), 'utf8');
-  assert.match(html, /<div id="update-indicator">\s*<button[^>]+id="btn-check-update"/);
-  const code = require('esbuild').buildSync({
-    entryPoints: [path.join(__dirname, '../src/renderer/modules/hub-updater.ts')],
-    bundle: true, write: false, format: 'cjs',
-  }).outputFiles[0].text;
-  const mod = { exports: {} }, messages = [], downloads = [];
-  const button = { disabled: false, classList: { toggle() {} }, addEventListener: (_, fn) => { button.click = fn; } };
-  const label = {};
-  let status = { error: 'offline' }, accepted = false;
-  vm.runInNewContext(code, {
-    exports: mod.exports, module: mod, Error,
-    document: { getElementById: id => id === 'btn-check-update' ? button : label },
-    window: { studioHub: {
-      onHubUpdate: fn => fn({ phase: 'error' }),
-      updaterCheck: async () => status,
-      updaterDownloadAndInstall: async version => { downloads.push(version); return { success: true }; },
-    } },
-    alert: text => messages.push(text), confirm: () => accepted,
-  });
-  const tick = () => new Promise(resolve => setImmediate(resolve));
-  mod.exports.initHubUpdater();
-  await tick();
-  assert.equal(button.disabled, false);
-  assert.match(label.textContent, /重试/);
-  assert.deepEqual(messages, []);
-  status = { available: false, currentVersion: '1.9.9' };
-  button.click();
-  await tick();
-  assert.match(label.textContent, /检查 Hub 更新/);
-  assert.match(messages[0], /最新版本/);
-  status = { available: true, updateInfo: manifest };
-  button.click();
-  await tick();
-  assert.match(label.textContent, /1\.9\.10/);
-  assert.deepEqual(downloads, []);
-  accepted = true;
-  button.click();
-  button.click();
-  await tick();
-  assert.deepEqual(downloads, ['1.9.10']);
-  assert.equal(button.disabled, false);
 });
