@@ -73,13 +73,14 @@ test('blocks installation on checksum mismatch', () => {
   const result = runInstaller({ corrupt: true });
   assert.notEqual(result.status, 0);
   assert.equal(result.call, null);
-  assert.match(result.stderr, /SHA-256 verification failed/);
+  // Windows PowerShell wraps Write-Error output according to the host's console width.
+  assert.match(result.stderr, /SHA-256\s+verification\s+failed/);
 });
 
 test('reports installer failure without claiming success', () => {
   const result = runInstaller({ exitCode: 1 });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /exited with code 1/);
+  assert.match(result.stderr, /exited\s+with\s+code\s+1\b/);
 });
 
 test('download-only verifies the package without executing it', () => {

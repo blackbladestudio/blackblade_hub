@@ -374,7 +374,7 @@ signtool sign /f cert.pfx /p PASSWORD /tr http://timestamp.example.com/tsa /td S
 
 ### Hub 自动更新
 
-从 v2.3.1 起，Hub 启动时通过 [GitHub 最新正式版](https://github.com/blackbladestudio/blackblade_hub/releases/latest) 的网页跳转检查版本。右上角「检查 Hub 更新」始终可见，网络恢复后可点击重试。发现新版会显示版本号，确认后才下载并启动安装程序。
+从 v2.3.2 起，Hub 启动时通过 [GitHub 最新正式版](https://github.com/blackbladestudio/blackblade_hub/releases/latest) 的网页跳转检查版本。右上角「检查 Hub 更新」始终可见，网络恢复后可点击重试。发现新版会显示版本号，确认后才下载并启动安装程序。
 
 发布工作流为每个正式版生成 `hub-update.json` 和对应的 Windows 安装包。客户端固定本次确认的版本并校验文件大小和 SHA-256。公开下载无需 GitHub API 或令牌。仅当公开地址返回 404 且设置了 `STUDIO_HUB_GITHUB_TOKEN` 时，才尝试通过已认证的 API 读取私有仓库。
 
