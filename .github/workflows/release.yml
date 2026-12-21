@@ -42,7 +42,7 @@ jobs:
       - run: npm test
       - run: npm run dist -- --publish never
       - name: Verify silent upgrade and DCC preservation
-        run: ./scripts/test-hub-upgrade.ps1
+        run: ./scripts/test-hub-upgrade.ps1 -Mode Upgrade
       - uses: actions/upload-artifact@v4
         with:
           name: installer
@@ -93,3 +93,15 @@ jobs:
         run: |
           version="${RELEASE_TAG#v}"
           gh release create "$RELEASE_TAG" "BlackBlade.Hub.Setup.$version.exe" hub-update.json --verify-tag --notes-file notes.md --title "Studio Hub $version"
+
+  verify:
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Verify published update from the running Hub in the tray
+        run: ./scripts/test-hub-upgrade.ps1 -Mode Published

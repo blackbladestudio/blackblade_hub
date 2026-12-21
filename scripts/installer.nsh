@@ -1,3 +1,16 @@
+!ifndef BUILD_UNINSTALLER
+  # Skip the scope page. initMultiUser already accounts for /currentuser and /allusers.
+  # Keep machine-only installs in place, otherwise prefer the current user's directory.
+  !macro customInstallMode
+    ${If} $hasPerMachineInstallation == "1"
+    ${AndIf} $hasPerUserInstallation == "0"
+      StrCpy $isForceMachineInstall "1"
+    ${Else}
+      StrCpy $isForceCurrentInstall "1"
+    ${EndIf}
+  !macroend
+!endif
+
 !include "getProcessInfo.nsh"
 Var pid
 !macro customCheckAppRunning

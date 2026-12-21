@@ -1,6 +1,6 @@
 {
   "name": "blackblade-hub",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "author": "BlackBlade",
   "description": "BlackBlade Hub",
   "main": "dist/main/index.js",
