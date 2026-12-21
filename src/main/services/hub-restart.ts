@@ -36,32 +36,31 @@ export async function applyUpdate(pending: Pending, mode: Restart, win: BrowserW
       : !restore ? 'normal' : !win.isVisible() ? 'tray' : win.isMinimized() ? 'minimized'
       : win.isMaximized() ? 'maximized' : 'normal';
     const dir = path.dirname(pending.file);
-    const script = path.join(process.resourcesPath, 'tools', 'apply-hub-update.ps1');
+    const script = path.join(process.resourcesPath, 'tools', 'start-hub-update.ps1');
     const powershell = path.join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', script, '-ParentId', String(process.pid), '-Exe', app.getPath('exe'),
       '-Installer', pending.file, '-Digest', info.sha256, '-Version', info.version, '-Restore', state],
-      // Windows PowerShell needs the inherited stdout pipe to signal READY.
-      // Release the child with unref() only after the authorization file is written.
+      // Only the short-lived launcher shares a pipe with Electron.
       { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
         env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PSModulePath$/i.test(key))) });
-    // The helper waits for explicit authorization AND process termination before installing.
-    await new Promise<void>((resolve, reject) => {
+    // The independent worker waits for explicit authorization AND Hub termination.
+    const worker = await new Promise<string>((resolve, reject) => {
+      let output = '';
       const fail = () => reject(new Error('无法准备静默安装，请确认 Hub 为当前用户安装，且有足够的磁盘空间。'));
       const timer = setTimeout(fail, 45_000);
       child.once('error', fail);
-      child.once('exit', () => { clearTimeout(timer); fail(); });
-      child.stdout.once('data', data => {
+      child.stdout.on('data', data => { output += data; });
+      child.once('close', code => {
         clearTimeout(timer);
-        if (data.toString().trim() !== 'READY') return fail();
-        resolve();
+        const ready = /^READY ([1-9]\d*)$/.exec(output.trim());
+        if (code !== 0 || !ready) return fail();
+        resolve(ready[1]);
       });
     });
     if (!allowed()) throw new Error('任务或窗口状态已变化，更新已推迟。');
     // A fresh per-download directory prevents stale authorization from a prior run.
-    writeFileSync(path.join(dir, 'proceed'), String(child.pid), { flag: 'wx' });
-    child.stdout.destroy();
-    child.unref();
+    writeFileSync(path.join(dir, 'proceed'), worker, { flag: 'wx' });
     quit();
   } catch (error) {
     cancelRestart();

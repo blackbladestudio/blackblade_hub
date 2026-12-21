@@ -44,6 +44,8 @@ try {
   finally { $sha.Dispose() }
   if ($actual -ne $Digest) { throw 'Installer hash mismatch' }
   Copy-HubFiles $root $backup
+  [IO.File]::WriteAllText((Join-Path $work 'ready.tmp'), [string]$PID)
+  [IO.File]::Move((Join-Path $work 'ready.tmp'), (Join-Path $work 'ready.pid'))
   [Console]::WriteLine('READY')
   for ($i = 0; $i -lt 100 -and !(Test-Path -LiteralPath $approval); $i++) { Start-Sleep -Milliseconds 100 }
   if ([IO.File]::ReadAllText($approval) -ne [string]$PID -or !$parent.WaitForExit(30000)) { throw 'Not authorized' }
