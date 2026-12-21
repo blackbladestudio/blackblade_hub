@@ -31,6 +31,13 @@ export interface BbCliStatus {
   version: string | null;
 }
 
+export interface P4vPluginStatus {
+  installed: boolean;
+  local: string | null;
+  latest: string;
+  update: boolean;
+}
+
 export interface AssetHiveStatus {
   state: 'not-installed' | 'ready' | 'damaged';
   isInstalled: boolean;
@@ -135,6 +142,8 @@ export interface StudioHubAPI {
   getBbCliStatus(): Promise<BbCliStatus>;
   runBbCliCommand(args: string[]): Promise<{ success: boolean; error?: string }>;
   onBbCliOutput(callback: (msg: CliOutputMessage) => void): void;
+  getP4vPluginStatus(): Promise<P4vPluginStatus>;
+  manageP4vPlugin(): Promise<ScriptResult>;
   getAssetHiveStatus(): Promise<AssetHiveStatus>;
   getAssetHiveRelease(): Promise<AssetHiveReleaseStatus>;
   installAssetHive(): Promise<ScriptResult>;

@@ -24,6 +24,8 @@ const api: StudioHubAPI = {
   onBbCliOutput(callback) {
     ipcRenderer.on('bb-cli-output', (_e, msg) => callback(msg));
   },
+  getP4vPluginStatus: () => ipcRenderer.invoke('p4v-feishu:status'),
+  manageP4vPlugin: () => ipcRenderer.invoke('p4v-feishu:manage'),
   getAssetHiveStatus: () => ipcRenderer.invoke('assethive:get-status'),
   getAssetHiveRelease: () => ipcRenderer.invoke('assethive:get-release'),
   installAssetHive: () => ipcRenderer.invoke('assethive:install'),

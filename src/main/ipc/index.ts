@@ -1,3 +1,4 @@
+import { registerP4vPlugin } from './p4v-feishu';
 import { BrowserWindow } from 'electron';
 import { registerConfigHandlers } from './config';
 import { registerWindowHandlers } from './window';
@@ -24,5 +25,6 @@ export function registerAllHandlers(getMainWindow: () => BrowserWindow | null): 
   registerBbCliHandlers(getMainWindow);
   registerAssetHiveHandlers(getMainWindow);
   registerDccToolHandlers();
+  registerP4vPlugin();
   registerBuilderHandlers();
 }

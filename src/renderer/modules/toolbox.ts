@@ -1,3 +1,4 @@
+import { initP4vFeishu } from './p4v-feishu';
 import { toast, setStatus } from '../utils';
 import { showLogPanel, setLogHook } from './log-panel';
 import { initDccTool } from './dcc-tool';
@@ -8,6 +9,7 @@ let isAssetHiveInstalling = false;
 
 export function initToolbox(): void {
   initDccTool();
+  initP4vFeishu();
   document.getElementById('card-horde-agent')!.addEventListener('click', showHordeAgentPage);
   document.getElementById('card-unreal-toolbox')!.addEventListener('click', installUnrealToolbox);
   document.getElementById('card-setup-env-vars')!.addEventListener('click', setupEnvVars);
