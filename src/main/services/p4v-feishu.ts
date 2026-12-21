@@ -3,10 +3,10 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buffer } from 'node:stream/consumers';
+import { releaseAsset } from './release-asset';
 import { promisify } from 'node:util';
 import policy from './p4v-feishu.json';
-import { studioObject } from './studio-object';
+const plugin = 'p4v-feishu';
 
 const run = promisify(execFile);
 const FILE = 'P4V-Feishu.exe';
@@ -33,7 +33,7 @@ export function parseP4vCatalog(bytes: Buffer, publicKey = policy.publicKey): P4
 }
 
 export async function latestP4vPackage(): Promise<P4vPackage> {
-  const raw = await buffer(studioObject(policy.prefix + '/latest.json', 16384, 8000));
+  const raw = await releaseAsset(plugin, 'latest.json', 16384);
   return parseP4vCatalog(raw);
 }
 
@@ -45,7 +45,7 @@ export function verifyP4vBinary(bytes: Buffer, pkg: P4vPackage): void {
 
 export async function downloadP4vPackage(pkg: P4vPackage): Promise<Buffer> {
   if (!VERSION.test(pkg.version)) throw new Error('无效版本');
-  const data = await buffer(studioObject(policy.prefix + '/v' + pkg.version + '/' + FILE, pkg.size));
+  const data = await releaseAsset(plugin, 'v' + pkg.version + '/' + FILE, pkg.size);
   verifyP4vBinary(data, pkg);
   return data;
 }

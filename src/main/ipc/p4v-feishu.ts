@@ -13,7 +13,7 @@ async function status(): Promise<P4vPluginStatus> {
   const local = /^\d+\.\d+\.\d+$/.test(version) ? version : null;
   const latest = await latestP4vPackage();
   const diff = local ? compareVersions(local,latest.version) : 0;
-  if (diff > 0) throw new Error('本机插件高于内网版本，已阻止降级。');
+  if (diff > 0) throw new Error('本机插件高于发布版本，已阻止降级。');
   return {installed, local, latest:latest.version, update:diff < 0};
 }
 
@@ -31,7 +31,7 @@ export function registerP4vPlugin(): void {
       const {response} = await dialog.showMessageBox(win, {
         title:'P4V 关联飞书', type:'question', buttons, cancelId:buttons.length-1, defaultId:0,
         message:'P4V 关联飞书  ·  v' + view.latest,
-        detail:'请先保存工作并退出 P4V。Hub 将从工作室内网下载并校验安装程序，仅修改当前用户的右键菜单。\n\n安装后在 Pending 或 Submitted 中右键一条编号 CL，选择「关联飞书工作项」。'
+        detail:'请先保存工作并退出 P4V。Hub 将通过工作室内网授权，从 GitHub 下载并校验安装程序，仅修改当前用户的右键菜单。\n\n安装后在 Pending 或 Submitted 中右键一条编号 CL，选择「关联飞书工作项」。'
       });
       if (response === buttons.length-1) return {success:false};
       const remove = response === 1;
