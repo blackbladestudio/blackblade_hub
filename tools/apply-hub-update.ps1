@@ -53,6 +53,7 @@ try {
       !(Test-Path -LiteralPath (Join-Path $root 'resources\app.asar'))) { throw 'Installation failed' }
   $code = 0
 } catch {
+  [Console]::Error.WriteLine("Hub update failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)")
   if ($started) {
     [IO.File]::WriteAllText($failure,$Digest)
     if (!(Get-Process -Name BlackBladeHub -ErrorAction SilentlyContinue)) {

@@ -22,9 +22,14 @@ $helper = Join-Path $root 'resources\tools\apply-hub-update.ps1'
 $arguments = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $helper),
   '-ParentId',$parent.Id,'-Exe',('"{0}"' -f $exe),'-Installer',('"{0}"' -f $installer),
   '-Version',$version,'-Digest',$hash,'-Restore','exit')
-$worker = Start-Process -FilePath powershell.exe -ArgumentList $arguments -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput $ready
+$errLog = Join-Path $work 'error.txt'
+$worker = Start-Process -FilePath powershell.exe -ArgumentList $arguments -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput $ready -RedirectStandardError $errLog
 [IO.File]::WriteAllText((Join-Path $work 'proceed'),[string]$worker.Id)
-if (!$worker.WaitForExit(150000) -or $worker.ExitCode -ne 0) { throw 'Silent reinstall helper failed' }
+if (!$worker.WaitForExit(150000) -or $worker.ExitCode -ne 0) {
+  Get-Content $ready, $errLog
+  Get-ItemProperty $key | Select-Object DisplayIcon,DisplayVersion,UninstallString | Format-List
+  throw "Silent reinstall helper failed ($($worker.ExitCode))"
+}
 if ((Get-Content $ready -Raw).Trim() -ne 'READY' -or (Get-Content $marker -Raw) -ne 'preserve me' -or
     (Get-ItemProperty $key).DisplayVersion -ne $version -or (Get-Process BlackBladeHub -ErrorAction SilentlyContinue)) {
   throw 'Silent update changed user data or restarted Hub on exit'
