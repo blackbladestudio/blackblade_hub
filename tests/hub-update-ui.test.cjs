@@ -26,7 +26,7 @@ function header(dialogs = {}) {
     bundle: true, write: false, format: 'cjs',
   }).outputFiles[0].text;
   vm.runInNewContext(code, {
-    module: api, window: { studioHub }, confirm: () => true, ...dialogs,
+    module: api, window: { studioHub }, ...dialogs,
     document: { getElementById: id => id === 'btn-check-update' ? button : label },
   });
   api.exports.initHubUpdater();
@@ -36,13 +36,19 @@ function header(dialogs = {}) {
 test('header button supports offline retry, no update, cancellation and manual installation', async () => {
   const html = await fs.readFile(path.join(__dirname, '../dist/renderer/index.html'), 'utf8');
   assert.match(html, /<div id="update-indicator">\s*<button[^>]+id="btn-check-update"/);
+  assert.doesNotMatch(html, /hub-autoInstall/);
+  assert.match(html, /hub-autoDownload/);
   const messages = [], downloads = [];
   let status = { error: 'offline' }, accepted = false;
   const { button, label, notify, studioHub } = header({
-    alert: text => messages.push(text), confirm: () => accepted,
+    alert: text => messages.push(text),
   });
   studioHub.updaterCheck = async () => status;
-  studioHub.updaterDownloadAndInstall = async version => { downloads.push(version); return { success: true }; };
+  studioHub.updaterDownloadAndInstall = async version => {
+    if (!accepted) return { success: false, cancelled: true };
+    downloads.push(version);
+    return { success: true };
+  };
   notify({ phase: 'error' });
   await tick();
   assert.equal(button.disabled, false);
@@ -55,9 +61,11 @@ test('header button supports offline retry, no update, cancellation and manual i
   assert.match(button.title, /检查 Hub 更新/);
   assert.match(messages[0], /最新版本/);
   status = { available: true, updateInfo: { version: '1.9.10', notes: 'Test update' } };
+  notify({ phase: 'ready', version: '1.9.10' });
   button.click();
   await tick();
-  assert.match(label.textContent, /1\.9\.10/);
+  assert.equal(label.textContent, '已下载 · 安装 v1.9.10');
+  assert.equal(messages.length, 1);
   assert.deepEqual(downloads, []);
   accepted = true;
   button.click();
@@ -75,12 +83,11 @@ test('header shows last check, progress and verified status without prompting', 
   notify({ phase: 'downloading', version: '2.5.0', percent: 67 });
   assert.match(label.textContent, /67%/);
   assert.equal(button.style['--download-progress'], '67%');
-  notify({ phase: 'ready', version: '2.5.0', autoInstall: false });
-  assert.equal(label.textContent, '已下载 v2.5.0');
-  assert.doesNotMatch(button.title, /自动安装/);
+  notify({ phase: 'ready', version: '2.5.0' });
+  assert.equal(label.textContent, '已下载 · 安装 v2.5.0');
+  assert.match(button.title, /点击确认安装/);
+  assert.doesNotMatch(button.title, /自动安装|5 分钟/);
   assert.equal(button.style['--download-progress'], undefined);
-  notify({ phase: 'ready', version: '2.5.0', autoInstall: true });
-  assert.match(button.title, /5 分钟/);
   notify({ phase: 'error' });
   assert.match(label.textContent, /重试/);
 });

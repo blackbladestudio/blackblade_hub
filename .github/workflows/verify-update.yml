@@ -1,5 +1,5 @@
-name: Verify Studio Hub automatic update
-run-name: Verify automatic update to ${{ inputs.tag }}
+name: Verify Studio Hub download without installation
+run-name: Verify download-only behavior for ${{ inputs.tag }}
 
 on:
   workflow_dispatch:
@@ -31,5 +31,16 @@ jobs:
         with:
           ref: ${{ inputs.source || github.sha }}
           persist-credentials: false
-      - name: Verify automatic update from the official v2.4.2 installer
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # Give the new updater an older version only on this disposable runner.
+      - name: Build a test client with the current update policy
+        run: |
+          npm version 0.0.1 --no-git-tag-version --ignore-scripts
+          if ($LASTEXITCODE) { throw 'Test version setup failed' }
+          npm run dist -- --publish never
+      - name: Verify the download remains pending without a user's approval
         run: ./scripts/test-hub-upgrade.ps1 -Mode Published -PublishedTag $env:RELEASE_TAG

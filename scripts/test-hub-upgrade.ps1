@@ -16,17 +16,18 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $initial = $setup
 $baseline = $version
 if ($Mode -eq 'Published') {
+  if ($baseline -ne '0.0.1') { throw 'Expected a disposable 0.0.1 client' }
   if ($PublishedTag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a release tag' }
   $version = $PublishedTag.Substring(1)
 }
-if ($Mode -ne 'Reinstall') {
-  # Use the first released client with a working Windows update handoff.
-  $baseline = '2.4.2'
+if ($Mode -eq 'Upgrade') {
+  # Pin the previous production installer before testing the upgrade helper.
+  $baseline = '2.4.3'
   if ([version]$version -le [version]$baseline) { throw 'Expected a newer target version' }
   $initial = Join-Path $work 'baseline.exe'
   $url = "https://github.com/blackbladestudio/blackblade_hub/releases/download/v$baseline/BlackBlade.Hub.Setup.$baseline.exe"
   curl.exe --fail --silent --show-error --location --retry 3 --proto '=https' --output $initial $url
-  if ($LASTEXITCODE -or (Get-FileHash $initial).Hash -ne '7b2b158786e8edacbc1320c245a469325039bb73a9557e0d2258624be48f02f3') {
+  if ($LASTEXITCODE -or (Get-FileHash $initial).Hash -ne '5f119fdc7d19f80915a8e74465bdc93df8d49418a57984c603cda198ebb651dd') {
     throw 'Cannot verify the baseline installer'
   }
 }
@@ -55,37 +56,37 @@ if ($Mode -eq 'Published') {
     Start-Sleep -Seconds 5
   }
   if ($target -ne "$releases/tag/v$version") { throw "GitHub latest does not point to $version" }
-  # No staged file, injected clock or helper invocation. Let the released app do the entire update.
-  $timer = [Diagnostics.Stopwatch]::StartNew()
-  $old = Start-Process -FilePath $exe -ArgumentList '--hub-restore=tray' -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  $manifest = curl.exe --fail --silent --show-error --location --retry 3 --proto '=https' "$releases/download/v$version/hub-update.json" | ConvertFrom-Json
+  if ($LASTEXITCODE -or $manifest.version -ne $version -or $manifest.sha256 -notmatch '^[a-f0-9]{64}$') { throw 'Invalid target manifest' }
+  # Even a previously enabled autoInstall preference must not authorize installation.
+  $profileDir = Join-Path $env:APPDATA 'BlackBlade Hub'
+  New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
+  Set-Content -Path (Join-Path $profileDir 'config.json') -Value '{"updates":{"autoCheck":true,"autoDownload":true,"autoInstall":true}}' -Encoding utf8NoBOM
+  $client = Start-Process -FilePath $exe -ArgumentList '--hub-restore=tray' -WorkingDirectory $root -WindowStyle Hidden -PassThru
   $cache = Join-Path $env:APPDATA '*blade*\hub-updates'
-  $downloaded = $false
-  while ($timer.Elapsed.TotalMinutes -lt 10) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $verifiedAt = $null
+  while ($timer.Elapsed.TotalMinutes -lt 12) {
     Start-Sleep -Seconds 2
-    if (Get-Process -Name BlackBladeHub,Studio-Hub-Setup -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0) {
-      throw 'A visible Hub or installer window appeared during the background update'
+    if ($client.HasExited -or (Get-ItemProperty $key).DisplayVersion -ne $baseline) { throw 'Hub updated or exited without confirmation' }
+    if ((Get-Process Studio-Hub-Setup -ErrorAction SilentlyContinue) -or (Test-Path "$cache\download-*\proceed") -or
+        (Test-Path "$cache\download-*\previous") -or (Test-Path "$cache\download-*\ready.pid") -or
+        (Test-Path "$cache\failed-update.txt")) { throw 'Installation was attempted without confirmation' }
+    if ($null -eq $verifiedAt) {
+      $file = Get-Item "$cache\download-*\Studio-Hub-Setup.exe" -ErrorAction SilentlyContinue |
+        Where-Object Length -eq $manifest.size | Select-Object -First 1
+      if (!$file) { continue }
+      if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $manifest.sha256) { throw 'Download digest mismatch' }
+      $verifiedAt = $timer.Elapsed
+      Write-Host "Background download of $version verified. Waiting past the old idle threshold."
     }
-    if (!$downloaded -and (Test-Path "$cache\download-*\Studio-Hub-Setup.exe")) {
-      $downloaded = $true
-      Write-Host 'Background download detected. Waiting for the normal five-minute idle interval.'
+    if (($timer.Elapsed - $verifiedAt).TotalSeconds -ge 345) {
+      if (!(Test-Path -LiteralPath $file.FullName) -or (Get-Content $marker -Raw) -ne 'preserve me') { throw 'Unexpected file changes' }
+      Write-Host "Hub remained in the tray for 345 seconds after download. No installation, quit or restart."
+      return
     }
-    if (Test-Path "$cache\failed-update.txt") { throw 'The automatic update rolled back' }
-    if (!$old.HasExited) { continue }
-    if ($timer.Elapsed.TotalMinutes -lt 5) { throw 'Hub exited before the idle interval elapsed' }
-    if ((Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion -ne $version) { continue }
-    $new = Get-CimInstance Win32_Process -Filter "Name='BlackBladeHub.exe'" | Where-Object {
-      $_.ExecutablePath -eq $exe -and $_.ProcessId -ne $old.Id -and $_.CommandLine -match '--hub-restore=tray' -and $_.CommandLine -notmatch '--type='
-    } | Select-Object -First 1
-    if (!$new) { continue }
-    Start-Sleep -Seconds 5
-    if (!$downloaded -or (Get-Process -Id $new.ProcessId).MainWindowHandle -ne 0) { throw 'Download or tray restart not verified' }
-    Assert-HubUpgrade
-    Write-Host "Automatic tray restart verified after $([int]$timer.Elapsed.TotalSeconds) seconds."
-    return
   }
-  $registeredVersion = (Get-ItemProperty $key -ErrorAction SilentlyContinue).DisplayVersion
-  $authorized = Test-Path "$cache\download-*\proceed"
-  throw "Update timed out (download: $downloaded, authorization: $authorized, old process exited: $($old.HasExited), installed: $registeredVersion)"
+  throw 'Timed out waiting for a verified background download and idle observation'
 }
 
 $installer = Join-Path $work 'Studio-Hub-Setup.exe'

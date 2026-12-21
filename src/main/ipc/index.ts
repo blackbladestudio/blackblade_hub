@@ -22,7 +22,7 @@ export function registerAllHandlers(getMainWindow: () => BrowserWindow | null,
   registerHordeHandlers();
   registerLauncherHandlers(getMainWindow);
   registerUgsHandlers();
-  registerUpdaterHandlers(install);
+  registerUpdaterHandlers(install, getMainWindow);
   registerBbCliHandlers(getMainWindow);
   registerAssetHiveHandlers(getMainWindow);
   registerDccToolHandlers();

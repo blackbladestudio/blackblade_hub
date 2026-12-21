@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { cancelRestart, reserveRestart } from './hub-activity';
-import type { Pending, Restart } from './hub-updates';
+import type { Pending } from './hub-updates';
 
 export function lastFailedUpdate(): string {
   try { return readFileSync(path.join(app.getPath('userData'), 'hub-updates', 'failed-update.txt'), 'utf8').trim(); }
@@ -23,7 +23,7 @@ export async function cleanupDownloads() {
   }
 }
 
-export async function applyUpdate(pending: Pending, mode: Restart, win: BrowserWindow,
+export async function applyUpdate(pending: Pending, win: BrowserWindow,
     restore: boolean, allowed: () => boolean, quit: () => void) {
   if (!app.isPackaged || process.platform !== 'win32') throw new Error('仅支持已安装的 Windows 版 Hub。');
   const info = pending.status.updateInfo!;
@@ -32,8 +32,7 @@ export async function applyUpdate(pending: Pending, mode: Restart, win: BrowserW
   if (hash.digest('hex') !== info.sha256) throw new Error('缓存校验失败，请重新下载。');
   if (!allowed() || !reserveRestart()) throw new Error('Hub 正在使用中，请稍后重试。');
   try {
-    const state = mode === 'exit' || (!restore && mode === 'idle') ? 'exit'
-      : !restore ? 'normal' : !win.isVisible() ? 'tray' : win.isMinimized() ? 'minimized'
+    const state = !restore ? 'normal' : !win.isVisible() ? 'tray' : win.isMinimized() ? 'minimized'
       : win.isMaximized() ? 'maximized' : 'normal';
     const dir = path.dirname(pending.file);
     const script = path.join(process.resourcesPath, 'tools', 'start-hub-update.ps1');
@@ -47,7 +46,7 @@ export async function applyUpdate(pending: Pending, mode: Restart, win: BrowserW
     // The independent worker waits for explicit authorization AND Hub termination.
     const worker = await new Promise<string>((resolve, reject) => {
       let output = '';
-      const fail = () => reject(new Error('无法准备静默安装，请确认 Hub 为当前用户安装，且有足够的磁盘空间。'));
+      const fail = () => reject(new Error('无法启动安装助手，请确认 Hub 为当前用户安装，且有足够的磁盘空间。'));
       const timer = setTimeout(fail, 45_000);
       child.once('error', fail);
       child.stdout.on('data', data => { output += data; });

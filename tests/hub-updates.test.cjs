@@ -15,17 +15,19 @@ function fixture() {
     check: async () => { state.checks++; return state.status; },
     download: async () => { state.downloads++; return 'staged.exe'; },
     notify: event => events.push(event.phase), lastFailed: () => state.failed,
-    apply: async (pending, mode, allowed) => {
+    apply: async (pending, allowed) => {
       assert.ok(allowed());
       assert.equal(pending.file, 'staged.exe');
-      runs.push(mode);
+      runs.push(pending.file);
     },
   };
   return { prefs, events, runs, state, env, updates: new HubUpdates(env) };
 }
 
-test('startup stages silently, refreshes every two hours, waits for five continuous idle minutes', async () => {
-  const { updates, state, runs, events } = fixture();
+test('idle and repeated checks only stage files even with the old autoInstall setting', async () => {
+  const { updates, state, runs, events, prefs } = fixture();
+  assert.equal('autoInstall' in DEFAULT_UPDATES, false);
+  prefs.autoInstall = true;
   await updates.tick(0);
   assert.deepEqual(events, ['downloading', 'ready']);
   await updates.tick(119 * minute);
@@ -41,35 +43,37 @@ test('startup stages silently, refreshes every two hours, waits for five continu
   await updates.tick(130 * minute);
   assert.deepEqual(runs, []);
   await updates.tick(131 * minute);
-  assert.deepEqual(runs, ['idle']);
-  await updates.tick(132 * minute);
-  assert.equal(runs.length, 1);
+  await updates.tick(1440 * minute);
+  assert.equal(state.downloads, 1);
+  assert.deepEqual(runs, []);
+  await updates.installNow(status);
+  assert.equal(state.downloads, 1);
+  assert.deepEqual(runs, ['staged.exe']);
 });
 
-test('verified progress, automatic install preference and current version reach the UI', async () => {
-  const { updates, state, prefs, env } = fixture();
+test('verified progress and current version reach the UI', async () => {
+  const { updates, state, env } = fixture();
   const events = [];
   env.notify = event => events.push(event);
   env.download = async (_status, report) => { report(47); return 'staged.exe'; };
-  prefs.autoInstall = false;
   await updates.tick(0);
   state.status = { available: false, currentVersion: '3.0.0' };
   await updates.tick(120 * minute);
   assert.deepEqual(events, [
     { phase: 'downloading', version: '3.0.0', percent: 0 },
     { phase: 'downloading', version: '3.0.0', percent: 47 },
-    { phase: 'ready', version: '3.0.0', autoInstall: false },
+    { phase: 'ready', version: '3.0.0' },
     { phase: 'current', version: '3.0.0' },
   ]);
 });
 
 test('a failed verification never reports ready or schedules an install', async () => {
-  const { updates, state, events, env } = fixture();
+  const { updates, state, events, env, runs } = fixture();
   state.hidden = true;
   env.download = async (_status, report) => { report(99); throw new Error('Bad digest'); };
   await updates.tick(0);
   assert.deepEqual(events, ['downloading', 'downloading', 'error']);
-  assert.equal(await updates.onExit(), false);
+  assert.deepEqual(runs, []);
 });
 
 test('disabled settings are respected at each stage, manual install remains available', async () => {
@@ -84,14 +88,13 @@ test('disabled settings are respected at each stage, manual install remains avai
   prefs.autoDownload = true;
   updates.preferencesChanged();
   await updates.tick(2 * minute);
-  prefs.autoInstall = false;
-  assert.equal(await updates.onExit(), false);
+  assert.deepEqual(runs, []);
   await updates.installNow(status);
   assert.equal(state.downloads, 1);
-  assert.deepEqual(runs, ['manual']);
+  assert.deepEqual(runs, ['staged.exe']);
 });
 
-test('network retry, deferred exit, failed installation does not loop', async () => {
+test('retrying network or finishing another task cannot authorize installation', async () => {
   const { updates, state, runs, events } = fixture();
   state.status = { error: 'offline' };
   await updates.tick(0);
@@ -101,11 +104,10 @@ test('network retry, deferred exit, failed installation does not loop', async ()
   await updates.tick(5 * minute);
   assert.deepEqual(events, ['error', 'downloading', 'ready']);
   state.busy = true;
-  assert.equal(await updates.onExit(), false);
   await assert.rejects(updates.installNow(status));
   state.busy = false;
-  assert.equal(await updates.onExit(), true);
-  assert.deepEqual(runs, ['exit']);
+  await updates.tick(130 * minute);
+  assert.deepEqual(runs, []);
   const later = fixture();
   later.state.failed = 'verified';
   await later.updates.tick(0);
@@ -127,10 +129,13 @@ test('new work cannot start during handoff, failed work releases its guard', asy
   assert.equal(hasHubWork(), false);
 });
 
-test('withdrawing the release cancels a pending upgrade', async () => {
-  const { updates, state } = fixture();
+test('withdrawing the release discards a staged download', async () => {
+  const { updates, state, runs } = fixture();
   await updates.tick(0);
   state.status = { available: false };
   await updates.tick(120 * minute);
-  assert.equal(await updates.onExit(), false);
+  state.status = status;
+  await updates.tick(240 * minute);
+  assert.equal(state.downloads, 2);
+  assert.deepEqual(runs, []);
 });

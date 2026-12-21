@@ -19,6 +19,6 @@ app.whenReady().then(async () => {
       app: { isPackaged: true, getPath: () => path.join(root, 'BlackBladeHub.exe') },
     } : id === './hub-activity' ? require('../dist/main/services/hub-activity') : require(id),
   });
-  await api.applyUpdate({ file, status: { updateInfo: { version: '1.0.0', sha256 } } }, 'idle',
+  await api.applyUpdate({ file, status: { updateInfo: { version: '1.0.0', sha256 } } },
     { isVisible: () => false }, true, () => true, () => app.quit());
 }).catch(error => { console.error(error); app.exit(1); });

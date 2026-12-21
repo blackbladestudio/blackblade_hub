@@ -2,6 +2,7 @@ export function initHubUpdater(): void {
   const button = document.getElementById('btn-check-update') as HTMLButtonElement;
   const label = document.getElementById('hub-update-label')!;
   let installingVersion = '';
+  let readyVersion = '';
   let checked = '';
 
   function display(text: string, title = text, available = false): void {
@@ -16,10 +17,16 @@ export function initHubUpdater(): void {
   }
 
   function current(version: string) {
+    readyVersion = '';
     display('已是最新 · v' + version, '点击检查 Hub 更新');
   }
 
-  async function check(manual: boolean) {
+  function offer(version: string) {
+    if (readyVersion === version) display('已下载 · 安装 v' + version, '点击确认安装并重启 Hub。', true);
+    else display('更新 Hub 至 v' + version, '点击查看更新说明并选择是否安装。', true);
+  }
+
+  async function check() {
     if (button.disabled) return;
     button.disabled = true;
     display('检查中…');
@@ -30,29 +37,29 @@ export function initHubUpdater(): void {
       const info = status.updateInfo;
       if (!status.available || !info) {
         current(status.currentVersion);
-        if (manual) alert('当前已是最新版本 v' + status.currentVersion);
+        alert('当前已是最新版本 v' + status.currentVersion);
         return;
       }
-      const prompt = '更新 Hub 至 v' + info.version;
-      display(prompt, '发现新版本，点击检查并更新 Hub', true);
-      if (!manual || !confirm([prompt + '？Hub 将退出并在更新后重新启动。', info.notes].filter(Boolean).join('\n\n'))) return;
-      display('正在下载安装包…');
+      offer(info.version);
       installingVersion = info.version;
       const result = await window.studioHub.updaterDownloadAndInstall(info.version);
+      if (result.cancelled) { offer(info.version); return; }
       if (!result.success) throw new Error(result.error || '下载安装包失败');
       display('安装程序已启动', '点击重新检查 Hub 更新');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       display('重试 Hub 更新', message);
-      if (manual) alert('Hub 更新失败，请重试。\n' + message);
+      alert('Hub 更新失败，请重试。\n' + message);
     } finally {
       installingVersion = '';
       button.disabled = false;
     }
   }
 
-  button.addEventListener('click', () => void check(true));
+  button.addEventListener('click', () => void check());
   window.studioHub.onHubUpdate(event => {
+    if (event.phase === 'ready') readyVersion = event.version;
+    else if (event.phase !== 'error') readyVersion = '';
     if (button.disabled && !(event.phase === 'downloading' && event.version === installingVersion)) return;
     if (event.phase === 'error') {
       display('重试 Hub 更新', '后台更新未完成，点击重试');
@@ -63,12 +70,11 @@ export function initHubUpdater(): void {
       display('正在下载 · ' + event.percent + '%', '正在下载 Hub v' + event.version);
       button.style.setProperty('--download-progress', event.percent + '%');
     } else if (event.phase === 'ready') {
-      const hint = event.autoInstall ? '最小化或收起到托盘，空闲 5 分钟后自动安装。' : '';
-      display('已下载 v' + event.version, hint + '点击可立即安装。', true);
+      offer(event.version);
     } else {
       markChecked();
       if (event.phase === 'current') current(event.version);
-      else display('更新 Hub 至 v' + event.version, '点击检查并更新 Hub', true);
+      else offer(event.version);
     }
   });
 }

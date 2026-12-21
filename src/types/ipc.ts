@@ -2,9 +2,8 @@ import type { AppConfig } from './config';
 import type { LauncherManifest, LauncherState, DownloadProgress, GameVariant, BuildInfo } from './launcher';
 
 export type HubUpdateEvent =
-  | { phase: 'current' | 'available'; version: string }
+  | { phase: 'current' | 'available' | 'ready'; version: string }
   | { phase: 'downloading'; version: string; percent: number }
-  | { phase: 'ready'; version: string; autoInstall: boolean }
   | { phase: 'error' };
 
 export interface ScriptResult {
@@ -194,7 +193,7 @@ export interface StudioHubAPI {
   // Updater
   updaterCheck(): Promise<{ available: boolean; currentVersion: string; updateInfo?: { version: string; notes: string; url: string; date: string }; error?: string }>;
   onHubUpdate(callback: (event: HubUpdateEvent) => void): void;
-  updaterDownloadAndInstall(version: string): Promise<{ success: boolean; error?: string }>;
+  updaterDownloadAndInstall(version: string): Promise<{ success: boolean; cancelled?: boolean; error?: string }>;
 
   // UGS
   ugsCheckInstalled(): Promise<{ installed: boolean; path: string | null }>;

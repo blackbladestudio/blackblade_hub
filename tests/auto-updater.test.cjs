@@ -166,7 +166,7 @@ test('public downloads reject foreign redirects, truncated and oversized install
   assert.deepEqual(await fs.readdir(path.join(temp, 'hub-updates')), []);
 });
 
-test('IPC binds the checked version to the requesting window and consumes it once', async () => {
+test('only the visible main window can confirm a checked version once, default and cancel never install', async () => {
   const handlers = {};
   const status = { available: true, updateInfo: manifest };
   let checks = 0, downloads = 0;
@@ -175,19 +175,42 @@ test('IPC binds the checked version to the requesting window and consumes it onc
     downloadAndInstall: async info => { assert.equal(info, status); downloads++; },
   };
   const exports = {};
+  let response = 1, prompts = 0, visible = true;
+  const sender = { mainFrame: {}, isDestroyed: () => false };
+  const win = { webContents: sender, isDestroyed: () => false, isVisible: () => visible, isMinimized: () => false };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../dist/main/ipc/updater.js'), 'utf8'), {
     exports, require: id => id === 'electron' ? {
       ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
+      dialog: { showMessageBox: async (owner, opts) => {
+        prompts++;
+        assert.equal(owner, win);
+        assert.equal(opts.buttons[0], '安装并重启');
+        assert.equal(opts.defaultId, 1);
+        assert.equal(opts.cancelId, 1);
+        assert.ok(opts.message.includes(manifest.version));
+        return { response };
+      } },
     } : service,
   });
-  exports.registerUpdaterHandlers(service.downloadAndInstall);
-  const event = { sender: {} };
+  exports.registerUpdaterHandlers(service.downloadAndInstall, () => win);
+  const event = { sender, senderFrame: sender.mainFrame };
   const run = handlers['updater:download-and-install'];
   await handlers['updater:check'](event);
   assert.equal((await run({ sender: {} }, manifest.version)).success, false);
   assert.equal((await run(event, '1.9.11')).success, false);
+  assert.equal((await run({ sender, senderFrame: {} }, manifest.version)).success, false);
+  visible = false;
+  assert.equal((await run(event, manifest.version)).success, false);
+  visible = true;
+  assert.equal(prompts, 0);
+  assert.equal((await run(event, manifest.version)).cancelled, true);
+  assert.equal(downloads, 0);
+  response = 0;
+  assert.equal((await run(event, manifest.version)).success, false);
+  await handlers['updater:check'](event);
   assert.equal((await run(event, manifest.version)).success, true);
   assert.equal((await run(event, manifest.version)).success, false);
-  assert.equal(checks, 1);
+  assert.equal(checks, 2);
+  assert.equal(prompts, 2);
   assert.equal(downloads, 1);
 });

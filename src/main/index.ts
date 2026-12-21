@@ -24,14 +24,13 @@ const preferences = () => ({ ...DEFAULT_UPDATES, ...loadConfig().updates });
 const updates = new HubUpdates({
   preferences, check: checkForUpdates, download: downloadInstaller,
   lastFailed: lastFailedUpdate,
-  active: () => shuttingDown || !mainWindow || mainWindow.isDestroyed() || hasHubWork() || cliRunning(),
-  hidden: () => !!mainWindow && (!mainWindow.isVisible() || mainWindow.isMinimized()),
+  active: () => isQuitting || shuttingDown || !mainWindow || mainWindow.isDestroyed() || hasHubWork() || cliRunning(),
   notify: event => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('updater:status', event);
     }
   },
-  apply: (pending, mode, allowed) => applyUpdate(pending, mode, mainWindow!, preferences().restoreWindow, allowed, quitHub),
+  apply: (pending, allowed) => applyUpdate(pending, mainWindow!, preferences().restoreWindow, allowed, quitHub),
 });
 
 export function getMainWindow(): BrowserWindow | null {
@@ -63,9 +62,7 @@ function createTray(): void {
     { type: 'separator' },
     {
       label: '退出',
-      click: async () => {
-        if (!await updates.onExit()) quitHub();
-      },
+      click: quitHub,
     },
   ]);
 
@@ -109,8 +106,6 @@ function createWindow(): void {
   if (!app.isPackaged) mainWindow.webContents.openDevTools();
   if (restore === 'minimized') { mainWindow.showInactive(); mainWindow.minimize(); }
   if (restore === 'maximized') mainWindow.maximize();
-  mainWindow.on('show', () => updates.resetIdle());
-  mainWindow.on('restore', () => updates.resetIdle());
   mainWindow.on('session-end', () => { shuttingDown = true; });
   mainWindow.webContents.once('did-finish-load', () => {
     if (app.isPackaged) void updates.tick();
