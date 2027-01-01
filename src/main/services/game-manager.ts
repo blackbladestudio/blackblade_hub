@@ -1,11 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import { app, BrowserWindow } from 'electron';
-import { spawn, execSync, type ChildProcess } from 'child_process';
+import { spawn, execFile, execSync } from 'child_process';
+import { promisify } from 'node:util';
+import * as patches from './game-patch';
 import extract from 'extract-zip';
 import type {
   LauncherState,
   InstalledBuild,
+  InstalledPatch,
   BuildInfo,
   GameVariant,
   DownloadProgress,
@@ -38,6 +41,8 @@ const MIN_SEGMENT_SIZE = 64 * 1024 * 1024;
 const RESUME_REWIND_BYTES = 4 * 1024 * 1024;
 const META_FLUSH_INTERVAL_MS = 2000;
 const activePids: Map<GameVariant, { pid: number; exePath: string }> = new Map();
+// 进度和取消通道共用，整包和补丁同时只允许一个写操作。
+let changing: GameVariant | null = null;
 
 function getStatePath(): string {
   const appData =
@@ -77,7 +82,83 @@ export function loadState(): LauncherState {
 export function saveState(state: LauncherState): void {
   const p = getStatePath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(state, null, 2), 'utf-8');
+  const temp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(state, null, 2), 'utf-8');
+  fs.renameSync(temp, p);
+}
+
+async function requireIdle(variant: GameVariant, installDir: string): Promise<void> {
+  const message = '请先退出游戏再修改安装文件';
+  if (checkRunning(variant)) throw new Error(message);
+  // 包体引导进程可能已经退出，或用户直接运行了游戏。
+  if (process.platform !== 'win32' || !fs.existsSync(installDir)) return;
+  const command = [
+    '$root = $env:BB_GAME_ROOT',
+    '$game = Get-Process -Name ZionGame*,SEFVGame* -ErrorAction SilentlyContinue | Where-Object {',
+    '  !$_.Path -or $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)',
+    '}',
+    "if ($game) { Write-Output 'running' }",
+  ].join('\n');
+  const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    windowsHide: true, timeout: 10000, env: { ...process.env, BB_GAME_ROOT: path.resolve(installDir) + path.sep },
+  });
+  if (stdout.trim() || checkRunning(variant)) throw new Error(message);
+}
+
+async function changeGame<T>(variant: GameVariant, dir: string, action: () => Promise<T>): Promise<T> {
+  if (changing) throw new Error('正在修改游戏文件，请稍后重试');
+  changing = variant;
+  try {
+    await requireIdle(variant, dir);
+    return await action();
+  } finally {
+    changing = null;
+  }
+}
+
+function patchBuild(variant: GameVariant): InstalledBuild {
+  if (variant !== 'Test' && variant !== 'Development') throw new Error('此配置不支持补丁');
+  const build = loadState().installed[variant];
+  if (!build || build.variant !== variant) throw new Error('请先安装对应的游戏基包');
+  return build;
+}
+
+function commitPatch(build: InstalledBuild, patch?: InstalledPatch): void {
+  const state = loadState();
+  const current = state.installed[build.variant];
+  if (!current || current.installDir !== build.installDir || current.version !== build.version ||
+      current.patch?.manifestSha256 !== build.patch?.manifestSha256) {
+    throw new Error('本地安装已变化，请刷新后重试');
+  }
+  current.patch = patch;
+  saveState(state);
+}
+
+export function checkPatch(variant: GameVariant, config: MinioConfig, prefix: string) {
+  if (changing === variant) throw new Error('正在修改游戏文件');
+  return patches.checkPatch(patchBuild(variant), config, prefix);
+}
+
+export async function updatePatch(variant: GameVariant, config: MinioConfig, prefix: string,
+  hash: string, win: BrowserWindow | null): Promise<void> {
+  const build = patchBuild(variant);
+  await changeGame(variant, build.installDir, () => patches.installPatch(build, config, prefix, hash,
+    event => emitProgress(win, event), () => requireIdle(variant, build.installDir),
+    patch => commitPatch(build, patch)));
+}
+
+export async function removePatch(variant: GameVariant, hash: string): Promise<void> {
+  const build = patchBuild(variant);
+  if (!build.patch || build.patch.manifestSha256 !== hash) throw new Error('补丁已变化，请刷新后重试');
+  await changeGame(variant, build.installDir, async () => patches.removePatch(build, () => commitPatch(build)));
+}
+
+// 获取整包清单后、改写目录前先撤下补丁，防止同步中断后仍然加载旧补丁。
+function detachPatch(variant: GameVariant, installDir: string): void {
+  const build = loadState().installed[variant];
+  if (build?.patch && !path.relative(build.installDir, installDir)) {
+    patches.removePatch(build, () => commitPatch(build));
+  }
 }
 
 function emitProgress(win: BrowserWindow | null, progress: DownloadProgress): void {
@@ -295,6 +376,8 @@ async function installDirectoryBuild(
   });
   const totalSize = remoteObjects.reduce((sum, obj) => sum + obj.size, 0);
   const totalFiles = remoteObjects.length;
+  if (!totalFiles) throw new Error('远端整包为空');
+  detachPatch(variant, installDir);
 
   // 本地目录只遍历一次，同步计划与多余文件清理共用同一份结果
   const localFiles = listLocalFiles(installDir);
@@ -833,6 +916,7 @@ async function installZipBuild(
 
     emitProgress(win, { variant, phase: 'extracting', percent: 50, message: '正在解压...' });
 
+    detachPatch(variant, installDir);
     if (fs.existsSync(installDir)) {
       fs.rmSync(installDir, { recursive: true, force: true });
     }
@@ -855,6 +939,13 @@ async function installZipBuild(
 // ---------------------------------------------------------------------------
 
 export async function installBuild(
+  build: BuildInfo, minioConfig: MinioConfig, launcherConfig: LauncherConfig, win: BrowserWindow | null,
+): Promise<InstalledBuild> {
+  return changeGame(build.variant, path.join(launcherConfig.installDir, build.variant),
+    () => installGameFiles(build, minioConfig, launcherConfig, win));
+}
+
+async function installGameFiles(
   build: BuildInfo,
   minioConfig: MinioConfig,
   launcherConfig: LauncherConfig,
@@ -933,6 +1024,7 @@ export async function installBuild(
 }
 
 export function uninstallBuild(variant: GameVariant): void {
+  if (changing) throw new Error('正在修改游戏文件，请稍后重试');
   const state = loadState();
   const installed = state.installed[variant];
   if (installed?.installDir && fs.existsSync(installed.installDir)) {
@@ -976,6 +1068,7 @@ export function setDefaultVariant(variant: GameVariant | null): void {
 }
 
 export function launchBuild(variant: GameVariant): number {
+  if (changing === variant) throw new Error('正在修改游戏文件，请稍后启动');
   const state = loadState();
   const installed = state.installed[variant];
   if (!installed) throw new Error('游戏未安装');
@@ -983,6 +1076,7 @@ export function launchBuild(variant: GameVariant): number {
     throw new Error('安装目录不存在: ' + installed.installDir);
 
   let exeToLaunch = installed.exePath;
+  patches.assertLaunchablePatch(installed);
   const preferRoot = path.join(installed.installDir, 'SEFVGame.exe');
   if (fs.existsSync(preferRoot)) {
     exeToLaunch = preferRoot;

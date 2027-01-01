@@ -15,6 +15,7 @@
 7. [状态管理](#状态管理)
 8. [IPC 接口](#ipc-接口)
 9. [MinIO 存储布局](#minio-存储布局)
+10. [Release 累计补丁](#release-累计补丁)
 
 ---
 
@@ -30,10 +31,21 @@ ipc/launcher.ts           ← IPC handler 注册
     │
     └─► game-manager.ts   ← 安装、卸载、启动管理
             │
+            ├─► game-patch.ts     ← Release 补丁检查、校验和切换
             └─► mc-downloader.ts  ← 目录形式构建下载（mc.exe CLI）
 ```
 
 主进程中所有 MinIO 交互均在 `src/main/services/` 下完成，渲染进程通过 IPC 调用，不直接访问 MinIO。
+
+## Release 累计补丁
+
+在「游戏管理」中选择已安装的 Test 或 Development。Hub 按本机 `version.txt` 和 `checksums.txt` 检查可用补丁。切换上方远程整包的下拉选项不会改变补丁匹配对象。退出游戏后点击「安装补丁」或「更新补丁」，下次启动生效。累计补丁可以直接升级至最新版本。离线时仍可点击「移除补丁」恢复基包。
+
+默认在 MinIO 的 `builds-client/ProjectZion/Patches/Win64/<配置>/<基包版本>/` 下读取 `latest.json`。只有对应配置、基包版本、CL 和校验清单摘要一致时，才提供安装。安装时重新检查发布指针，下载对应版本的 `Patch.json` 和 `Patch.zip`，逐级核对 SHA256。缺少发布指针表示暂无可用补丁。
+
+Hub 在游戏根目录暂存并验证四个 `ZionPatch<基包CL>_1_P` 文件，通过目录重命名切换到 `ZionGame/Content/Paks/ZionHubPatch`。UE 会递归扫描这个目录。安装记录保存在 `launcher-state.json` 的 `installed.<配置>.patch`，原始 `version.txt` 保持不变。同步整包开始改写文件前会撤下旧补丁，即使后续同步中断，也应先完成整包同步再重新安装补丁。
+
+手动解压过补丁时，先将这组补丁文件移出整个 `Paks` 目录，避免同时挂载多份。请保留基包原有文件。
 
 ---
 

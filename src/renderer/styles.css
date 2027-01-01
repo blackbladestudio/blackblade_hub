@@ -1370,7 +1370,7 @@ button.pipeline-card .pipeline-card-name, button.pipeline-card .pipeline-card-de
 
 #launcher-page {
   position: fixed;
-  inset: 0;
+  inset: 0 0 36px;
   background: var(--bg);
   z-index: 100;
   display: flex;
@@ -1399,6 +1399,7 @@ button.pipeline-card .pipeline-card-name, button.pipeline-card .pipeline-card-de
   padding-top: 4px;
 }
 .launcher-content::-webkit-scrollbar { width: 4px; }
+.launcher-content > * { flex-shrink: 0; }
 .launcher-content::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 
 /* Tabs */
@@ -1524,7 +1525,49 @@ button.pipeline-card .pipeline-card-name, button.pipeline-card .pipeline-card-de
   line-height: 1.5;
 }
 
-/* Progress */
+/* 本地基包的累计补丁 */
+.launcher-patch:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.launcher-patch-info {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #9fbed8;
+  overflow-wrap: anywhere;
+}
+.launcher-patch-info strong { color: var(--text); font-weight: 600; }
+.launcher-patch-info .available { color: var(--gold); }
+.launcher-patch-info .error { color: var(--danger); }
+.launcher-patch button {
+  font: 600 13px var(--font);
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border-glow);
+  background: var(--surface2);
+  color: var(--text);
+  cursor: pointer;
+}
+.launcher-patch button:not(:disabled):hover { border-color: var(--gold); }
+#launcher-patch-apply { background: var(--gold); color: #0a0704; }
+.launcher-patch button:disabled { opacity: 0.55; cursor: default; }
+
+@media (max-height: 740px) {
+  #launcher-page { padding: 12px 22px; }
+  #launcher-page .page-header { margin-bottom: 10px; }
+  .launcher-content { gap: 10px; }
+  .launcher-build-info { padding: 12px 18px; }
+  .launcher-detail-row { padding: 3px 0; }
+  .launcher-patch:not([hidden]), .launcher-install-dir { padding: 10px 16px; }
+}
+
 .launcher-progress {
   position: relative;
   overflow: hidden;

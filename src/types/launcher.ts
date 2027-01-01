@@ -34,6 +34,28 @@ export interface InstalledBuild {
   exePath: string;
   installDir: string;
   size: number;
+  patch?: InstalledPatch;
+}
+
+export interface PatchBase {
+  baseVersion: string;
+  baseCL: number;
+  baseChecksumsSha256: string;
+  config: GameVariant;
+}
+
+export interface InstalledPatch extends PatchBase {
+  version: string;
+  targetCL: number;
+  stream: string;
+  manifestSha256: string;
+  zipSha256: string;
+}
+
+export interface PatchStatus {
+  baseVersion: string;
+  baseCL: number;
+  latest?: InstalledPatch & { size: number };
 }
 
 export interface LauncherState {

@@ -14,6 +14,9 @@ let currentVariant: GameVariant = 'Development';
 let manifest: LauncherManifest | null = null;
 let state: LauncherState | null = null;
 let isInstalling = false;
+let patchRequest = 0;
+let offeredHash = '';
+let progressTimer: ReturnType<typeof setTimeout> | undefined;
 let getConfigRef: (() => AppConfig) | null = null;
 let runningVariants: Set<GameVariant> = new Set();
 let selectedBuildKeys: Partial<Record<GameVariant, string>> = {};
@@ -36,6 +39,7 @@ async function pollRunningStatus(): Promise<void> {
 
 function updateLaunchButtonState(): void {
   const isRunning = runningVariants.has(currentVariant);
+  updatePatchButtons();
   const btnLaunch = document.getElementById('launcher-btn-launch') as HTMLElement;
   if (isRunning) {
     btnLaunch.textContent = '⏹ 停止游戏';
@@ -78,6 +82,9 @@ export function initLauncher(getConfig: () => AppConfig): void {
   document.getElementById('launcher-btn-install')!.addEventListener('click', handleInstall);
   document.getElementById('launcher-btn-launch')!.addEventListener('click', handleLaunch);
   document.getElementById('launcher-btn-update')!.addEventListener('click', handleInstall);
+  document.getElementById('launcher-patch-refresh')!.addEventListener('click', refreshPatch);
+  document.getElementById('launcher-patch-apply')!.addEventListener('click', () => changePatch(false));
+  document.getElementById('launcher-patch-remove')!.addEventListener('click', () => changePatch(true));
   document.getElementById('launcher-btn-check-update')!.addEventListener('click', handleQuickCheckUpdate);
   document.getElementById('launcher-btn-verify-files')!.addEventListener('click', handleForceCheckUpdate);
   document.getElementById('launcher-btn-uninstall')!.addEventListener('click', handleUninstall);
@@ -140,7 +147,8 @@ export async function refreshGameCardStatus(): Promise<void> {
     } else {
       iconEl.textContent = '▶';
       nameEl.textContent = '启动游戏';
-      statusEl.textContent = `${launchVariant} ${b.version} ${b.buildNumber}`;
+      statusEl.textContent = b.patch ? `${launchVariant} ${b.patch.version} · CL ${b.patch.targetCL}`
+        : `${launchVariant} ${b.version} ${b.buildNumber}`;
       statusEl.className = 'launch-game-status installed';
     }
     // 注意：此处不写回 currentVariant。
@@ -211,6 +219,7 @@ async function refreshLauncherData(): Promise<void> {
   state = await window.studioHub.launcherGetState();
   defaultVariant = state.defaultVariant ?? null;
   renderVariantTabs();
+  void refreshPatch();
 
   const config = getConfigRef!();
   document.getElementById('launcher-install-dir-text')!.textContent =
@@ -267,6 +276,9 @@ async function refreshLauncherData(): Promise<void> {
 }
 
 function selectVariant(variant: GameVariant): void {
+  if (isInstalling) return;
+  patchRequest++;
+  document.getElementById('launcher-patch')!.hidden = true;
   currentVariant = variant;
   document.querySelectorAll('#launcher-tabs .launcher-tab').forEach((tab) => {
     tab.classList.toggle('active', tab.getAttribute('data-variant') === variant);
@@ -464,6 +476,91 @@ async function checkVersionUpdate(
 
 // --- Actions ---
 
+function updatePatchButtons(): void {
+  const running = runningVariants.has(currentVariant);
+  for (const id of ['apply', 'remove']) {
+    const button = document.getElementById('launcher-patch-' + id) as HTMLButtonElement;
+    button.disabled = running || isInstalling;
+    button.title = running ? '请先退出游戏' : '';
+  }
+}
+
+// 补丁只匹配已安装的基包，与上方选中的待下载整包无关。
+async function refreshPatch(): Promise<void> {
+  const request = ++patchRequest;
+  const variant = currentVariant;
+  const build = getInstalledBuild(variant);
+  const panel = document.getElementById('launcher-patch')!;
+  panel.hidden = !build || variant === 'Shipping' || isInstalling;
+  offeredHash = '';
+  if (!build || panel.hidden) return;
+  const current = document.getElementById('launcher-patch-current')!;
+  const label = document.getElementById('launcher-patch-status')!;
+  const apply = document.getElementById('launcher-patch-apply')!;
+  const refresh = document.getElementById('launcher-patch-refresh') as HTMLButtonElement;
+  const installed = build.patch;
+  const active = installed ? `补丁 ${installed.version} · CL ${installed.targetCL}` : '未安装补丁';
+  current.textContent = `本地基包 ${build.version}　/　${active}`;
+  label.textContent = '正在检查此基包的补丁…';
+  label.className = '';
+  refresh.disabled = true;
+  apply.hidden = true;
+  document.getElementById('launcher-patch-remove')!.hidden = !installed;
+  updatePatchButtons();
+  try {
+    const { data, error } = await window.studioHub.launcherCheckPatch(variant);
+    if (request !== patchRequest) return;
+    if (!data) throw new Error(error || '检查补丁失败');
+    current.textContent = `本地基包 ${data.baseVersion} · CL ${data.baseCL}　/　${active}`;
+    if (data.latest) {
+      const latest = data.latest;
+      offeredHash = latest.manifestSha256;
+      label.className = 'available';
+      label.textContent = `可用补丁 ${latest.version} · CL ${latest.targetCL} · ${formatBytes(latest.size)}`;
+      apply.textContent = installed ? '更新补丁' : '安装补丁';
+      apply.hidden = false;
+    } else {
+      label.textContent = installed ? '没有更新的补丁' : '此基包暂无补丁';
+    }
+  } catch (error) {
+    if (request !== patchRequest) return;
+    label.className = 'error';
+    label.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (request === patchRequest) refresh.disabled = false;
+  }
+}
+
+async function changePatch(remove: boolean): Promise<void> {
+  const variant = currentVariant;
+  const hash = remove ? getInstalledBuild(variant)?.patch?.manifestSha256 : offeredHash;
+  if (isInstalling || !hash) return;
+  closeDropdown();
+  isInstalling = true;
+  void refreshPatch();
+  hideAllActions();
+  showProgressBar();
+  const action = remove ? '移除补丁' : '安装补丁';
+  document.getElementById('launcher-btn-abort')!.style.display = 'none';
+  document.getElementById('launcher-progress-label')!.textContent = `正在${action}…`;
+  try {
+    const result = remove ? await window.studioHub.launcherRemovePatch(variant, hash)
+      : await window.studioHub.launcherInstallPatch(variant, hash);
+    if (!result.success) throw new Error(result.error || `${action}失败`);
+    toast(remove ? `${variant} 已恢复基包` : `${variant} 补丁已安装，启动游戏后生效`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendLog('error', `[launcher] ${variant} ${action}失败 · ${message}`);
+    toast(message);
+  } finally {
+    isInstalling = false;
+    document.getElementById('launcher-progress')!.style.display = 'none';
+    await refreshGameCardStatus();
+    renderVariant(currentVariant);
+    void refreshPatch();
+  }
+}
+
 async function handleInstall(): Promise<void> {
   if (isInstalling) return;
   closeDropdown();
@@ -475,6 +572,7 @@ async function handleInstall(): Promise<void> {
   }
 
   isInstalling = true;
+  void refreshPatch();
   showProgressBar();
   appendLog('info', `[launcher] 开始下载 ${currentVariant} 版本`);
   hideAllActions();
@@ -699,6 +797,8 @@ function closeDropdown(): void {
 // --- Progress ---
 
 function showProgressBar(): void {
+  clearTimeout(progressTimer);
+  document.getElementById('launcher-progress-fill')!.classList.remove('indeterminate');
   document.getElementById('launcher-progress')!.style.display = '';
   (document.getElementById('launcher-progress-fill') as HTMLElement).style.width = '0%';
   (document.getElementById('launcher-progress-fill') as HTMLElement).style.background = '';
@@ -709,7 +809,7 @@ function showProgressBar(): void {
 }
 
 function hideProgressBar(): void {
-  setTimeout(() => {
+  progressTimer = setTimeout(() => {
     document.getElementById('launcher-progress')!.style.display = 'none';
   }, 1500);
 }
@@ -731,8 +831,9 @@ function handleProgress(progress: DownloadProgress): void {
 
   switch (progress.phase) {
     case 'downloading':
+      (document.getElementById('launcher-btn-abort') as HTMLElement).style.display = '';
       if (progress.percent >= 0) {
-        label.textContent = progress.percent >= 100 ? '同步完成' : '正在同步游戏文件';
+        label.textContent = progress.message || (progress.percent >= 100 ? '同步完成' : '正在同步游戏文件');
       } else {
         label.textContent = '正在同步游戏文件';
       }

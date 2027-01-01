@@ -77,6 +77,36 @@ export function registerLauncherHandlers(getMainWindow: () => BrowserWindow | nu
     }
   }));
 
+  ipcMain.handle('launcher:check-patch', async (_event, variant: GameVariant) => {
+    try {
+      const { minio, launcher } = loadConfig();
+      if (!minio?.endpoint || !launcher?.prefix) return { error: '未配置补丁服务器' };
+      return { data: await gameManager.checkPatch(variant, minio, launcher.prefix) };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('launcher:install-patch', tracked(async (_event, variant: GameVariant, hash: string) => {
+    try {
+      const { minio, launcher } = loadConfig();
+      if (!minio?.endpoint || !launcher?.prefix) return { success: false, error: '未配置补丁服务器' };
+      await gameManager.updatePatch(variant, minio, launcher.prefix, hash, getMainWindow());
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }));
+
+  ipcMain.handle('launcher:remove-patch', tracked(async (_event, variant: GameVariant, hash: string) => {
+    try {
+      await gameManager.removePatch(variant, hash);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }));
+
   ipcMain.handle('launcher:launch', async (_event, variant: GameVariant) => {
     try {
       const pid = gameManager.launchBuild(variant);

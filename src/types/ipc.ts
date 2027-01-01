@@ -1,5 +1,5 @@
 import type { AppConfig } from './config';
-import type { LauncherManifest, LauncherState, DownloadProgress, GameVariant, BuildInfo } from './launcher';
+import type { LauncherManifest, LauncherState, DownloadProgress, GameVariant, BuildInfo, PatchStatus } from './launcher';
 
 export type HubUpdateEvent =
   | { phase: 'current' | 'available' | 'ready'; version: string }
@@ -166,6 +166,9 @@ export interface StudioHubAPI {
   launcherGetDefaultVariant(): Promise<GameVariant | null>;
   launcherSetDefaultVariant(variant: GameVariant | null): Promise<{ success: boolean; error?: string }>;
   launcherInstall(variant: GameVariant, objectKey?: string): Promise<LaunchResult>;
+  launcherCheckPatch(variant: GameVariant): Promise<{ data?: PatchStatus; error?: string }>;
+  launcherInstallPatch(variant: GameVariant, manifestSha256: string): Promise<LaunchResult>;
+  launcherRemovePatch(variant: GameVariant, manifestSha256: string): Promise<LaunchResult>;
   launcherLaunch(variant: GameVariant): Promise<LaunchResult>;
   launcherUninstall(variant: GameVariant): Promise<LaunchResult>;
   launcherTestConnection(): Promise<LaunchResult>;
