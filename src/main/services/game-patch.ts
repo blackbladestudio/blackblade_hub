@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import extract from 'extract-zip';
 import type { MinioConfig } from '../../types/config';
@@ -12,7 +12,8 @@ import { registerActiveStream, unregisterActiveStream } from './mc-downloader';
 const PAKS = 'ZionGame/Content/Paks';
 const MANAGED = 'ZionHubPatch';
 const HASH = /^[0-9a-f]{64}$/;
-type Files = Record<string, { bytes: number; sha256: string }>;
+type Files = NonNullable<InstalledPatch['files']>;
+const TRANSACTION = '.hub-patch-swap';
 type Commit = (patch?: InstalledPatch) => void;
 
 function requirePatch(ok: unknown, message: string): asserts ok {
@@ -24,6 +25,7 @@ function sha256(bytes: Buffer): string {
 }
 
 function readBase(build: InstalledBuild): PatchBase {
+  requirePatch(!build.syncIncomplete, '整包同步未完成，请重新同步整包');
   const { installDir, variant } = build;
   requirePatch(variant === 'Test' || variant === 'Development', '仅支持 Test 和 Development 补丁');
   const version = fs.readFileSync(path.join(installDir, 'version.txt'), 'utf8').trim();
@@ -49,40 +51,112 @@ function names(baseCL: number): string[] {
   return ['pak', 'sig', 'utoc', 'ucas'].map(ext => `ZionPatch${baseCL}_1_P.${ext}`);
 }
 
-// 只能切换 Hub 自己的目录。UE 递归扫描 Paks，暂存和备份必须留在扫描范围外。
-function managedDir(build: InstalledBuild, removing = false): string {
-  let paks = build.installDir;
+// UE 递归搜索整个 Paks。拒绝跟随联接点，避免漏查冲突或修改目录外的文件。
+export function checkManualPatches(root: string, managed = false): void {
+  const visit = (dir: string, primary: boolean): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      requirePatch(!entry.isSymbolicLink(), `Paks 中存在目录联接或链接，请先检查 ${file}`);
+      if (primary && entry.name.toLowerCase() === MANAGED.toLowerCase()) {
+        requirePatch(managed, '补丁目录未登记，请先检查 ZionHubPatch 目录');
+        continue;
+      }
+      requirePatch(!/^ZionPatch\d+_\d+_P\./i.test(entry.name),
+        `检测到手动安装的补丁，请先移出 Paks 再使用 Hub 补丁 ${file}`);
+      if (entry.isDirectory()) visit(file, false);
+    }
+  };
+  for (const folder of [PAKS, 'ZionGame/Saved/Paks', 'Engine/Content/Paks']) {
+    let dir = root;
+    for (const part of folder.split('/')) {
+      dir = path.join(dir, part);
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (!stat) break;
+      requirePatch(stat.isDirectory(), `游戏目录异常 ${dir}`);
+      if (part === 'Paks') visit(dir, folder === PAKS);
+    }
+  }
+}
+
+function liveDirectory(root: string): string {
+  let paks = root;
   for (const part of PAKS.split('/')) {
     paks = path.join(paks, part);
     requirePatch(fs.lstatSync(paks).isDirectory(), '游戏目录异常，请检查基包');
   }
-  if (!removing) {
-    requirePatch(!fs.readdirSync(paks).some(file => /^ZionPatch\d+_\d+_P\./i.test(file)),
-      '检测到手动安装的补丁，请先移出 Paks 再使用 Hub 补丁');
+  return path.join(paks, MANAGED);
+}
+
+// 允许缺件时修复和移除，未知文件一律不动。
+function inspectDirectory(dir: string, baseCL: number): void {
+  requirePatch(fs.lstatSync(dir).isDirectory(), '补丁目录异常');
+  const expected = new Set(names(baseCL));
+  for (const file of fs.readdirSync(dir, { withFileTypes: true })) {
+    requirePatch(file.isFile() && expected.delete(file.name), '补丁目录存在未知文件，已停止操作');
   }
-  const dir = path.join(paks, MANAGED);
-  const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
-  if (!build.patch) {
-    requirePatch(!stat, '补丁目录未登记，请先检查 ZionHubPatch 目录');
-  } else if (stat) {
-    requirePatch(stat.isDirectory(), '补丁目录异常');
-    const expected = new Set(names(build.patch.baseCL));
-    for (const file of fs.readdirSync(dir, { withFileTypes: true })) {
-      requirePatch(file.isFile() && expected.delete(file.name), '补丁目录存在未知文件，已停止操作');
-    }
-    requirePatch(removing || !expected.size, '补丁文件缺失，请先移除补丁');
-  } else {
-    requirePatch(removing, '补丁目录缺失，请先移除补丁记录');
+}
+
+function managedDir(build: InstalledBuild, removing = false): string {
+  const dir = liveDirectory(build.installDir);
+  if (!removing) checkManualPatches(build.installDir, !!build.patch);
+  if (fs.lstatSync(dir, { throwIfNoEntry: false })) {
+    requirePatch(build.patch, '补丁目录未登记，请先检查 ZionHubPatch 目录');
+    inspectDirectory(dir, build.patch.baseCL);
   }
   return dir;
 }
 
+function patchIntact(dir: string, patch: InstalledPatch): boolean {
+  return !patch.needsRepair && names(patch.baseCL).every(name => {
+    const spec = patch.files?.[name];
+    return spec && spec.bytes > 0 && HASH.test(spec.sha256) &&
+      fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.size === spec.bytes;
+  });
+}
+
+export async function hashFile(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// 大型 ucas 仅在整包中断恢复时重新读盘。安装补丁前核实基包实际使用的容器索引。
+async function verifyBaseTocs(root: string): Promise<void> {
+  const dir = path.join(root, PAKS);
+  const expected = new Set(fs.readdirSync(dir).filter(name => /^(global|pakchunk[\w-]+-Windows)\.utoc$/i.test(name)));
+  requirePatch(expected.has('global.utoc') && expected.size > 1, '基包容器索引缺失，请重新同步整包');
+  const checksums = fs.readFileSync(path.join(root, 'checksums.txt'), 'utf8').replace(/^\uFEFF/, '');
+  for (const line of checksums.split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64})\s+ZionGame\/Content\/Paks\/((?:global|pakchunk[\w-]+-Windows)\.utoc)$/i.exec(line);
+    if (!match) continue;
+    const [, hash, name] = match;
+    const file = path.join(dir, name);
+    requirePatch(expected.delete(name) && fs.lstatSync(file).isFile() && await hashFile(file) === hash.toLowerCase(),
+      `基包索引 ${name} 与校验清单不匹配，请重新同步整包`);
+  }
+  requirePatch(!expected.size, '基包容器索引与校验清单不匹配，请重新同步整包');
+}
+
+export class PatchHashError extends Error {}
+
+export async function verifyPatch(build: InstalledBuild): Promise<void> {
+  assertLaunchablePatch(build);
+  if (!build.patch) return;
+  const dir = liveDirectory(build.installDir);
+  for (const name of names(build.patch.baseCL)) {
+    if (await hashFile(path.join(dir, name)) !== build.patch.files![name].sha256) {
+      throw new PatchHashError(`补丁文件校验失败 ${name}，请修复补丁`);
+    }
+  }
+}
+
 export function assertLaunchablePatch(build: InstalledBuild): void {
+  requirePatch(!build.syncIncomplete, '整包同步未完成，请重新同步整包');
   if (build.patch) {
     checkBase(readBase(build), build.patch);
-    managedDir(build);
-  } else if (fs.existsSync(path.join(build.installDir, PAKS, MANAGED))) {
-    throw new Error('检测到未登记的 ZionHubPatch 目录，请先检查补丁文件');
+    requirePatch(patchIntact(managedDir(build), build.patch), '补丁损坏或缺少校验记录，请修复或移除补丁');
+  } else if (build.variant !== 'Shipping') {
+    checkManualPatches(build.installDir);
   }
 }
 
@@ -108,15 +182,19 @@ async function metadata(config: MinioConfig, key: string, limit: number, hash?: 
 
 export async function checkPatch(build: InstalledBuild, config: MinioConfig, prefix: string): Promise<PatchStatus> {
   const base = readBase(build);
-  managedDir(build);
+  const dir = managedDir(build);
   if (build.patch) checkBase(base, build.patch);
   const status: PatchStatus = { baseVersion: base.baseVersion, baseCL: base.baseCL };
+  if (build.patch && !patchIntact(dir, build.patch)) status.repair = true;
   const folder = prefixFor(prefix, base);
   let pointer: InstalledPatch;
   try {
     pointer = await metadata(config, `${folder}/latest.json`, 16384);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'NoSuchKey') return status;
+    if ((e as NodeJS.ErrnoException).code === 'NoSuchKey') {
+      requirePatch(!status.repair, '本地补丁损坏，暂无可用补丁，请移除补丁');
+      return status;
+    }
     throw e;
   }
   checkBase(base, pointer);
@@ -127,9 +205,13 @@ export async function checkPatch(build: InstalledBuild, config: MinioConfig, pre
     typeof stream === 'string' && /^\/\/ZionDepot\/release\/zion_(?:client_)?release_[\w.-]+$/.test(stream) &&
     HASH.test(manifestSha256) && HASH.test(zipSha256), '无效的 Release 补丁索引');
   if (build.patch) {
-    if (build.patch.manifestSha256 === manifestSha256) return status;
-    requirePatch(build.patch.stream === stream && targetCL > build.patch.targetCL && version !== build.patch.version,
-      '补丁历史冲突，已阻止覆盖当前版本');
+    if (build.patch.manifestSha256 === manifestSha256) {
+      if (!status.repair) return status;
+    } else {
+      requirePatch(build.patch.stream === stream && targetCL > build.patch.targetCL &&
+        Number(version.split('.').at(-1)) > Number(build.patch.version.split('.').at(-1)),
+        '补丁历史冲突，已阻止覆盖当前版本');
+    }
   }
   const { size } = await ensureClient(config).statObject(config.bucket, `${folder}/${version}/Patch.zip`);
   requirePatch(Number.isSafeInteger(size) && size > 0, '补丁包大小异常');
@@ -173,34 +255,76 @@ async function unpack(zip: string, work: string, files: Files): Promise<string> 
   requirePatch(!pending.size, '补丁包不完整');
   const staged = path.join(work, PAKS);
   for (const [name, file] of Object.entries(files)) {
-    const hash = createHash('sha256');
-    for await (const chunk of fs.createReadStream(path.join(staged, name))) hash.update(chunk);
-    requirePatch(hash.digest('hex') === file.sha256, `补丁文件校验失败 ${name}`);
+    requirePatch(await hashFile(path.join(staged, name)) === file.sha256, `补丁文件校验失败 ${name}`);
   }
   return staged;
 }
 
-// 切换时不再等待网络。状态写入失败也要把原目录放回去。
-function swap(build: InstalledBuild, commit: Commit, next?: { dir: string; patch: InstalledPatch }): void {
-  const live = managedDir(build, !next);
-  const backup = fs.existsSync(live) ? fs.mkdtempSync(path.join(build.installDir, '.hub-old-')) : null;
-  const old = backup && path.join(backup, MANAGED);
-  let moved = false;
-  try {
-    if (old) fs.renameSync(live, old);
-    if (next) {
-      fs.renameSync(next.dir, live);
-      moved = true;
-    }
-    commit(next?.patch);
-  } catch (e) {
-    if (next && moved) fs.renameSync(live, next.dir);
-    if (old && fs.existsSync(old)) fs.renameSync(old, live);
-    throw e;
-  } finally {
-    if (backup && old && !fs.existsSync(old)) fs.rmdirSync(backup);
+export function assertRecovered(root: string): void {
+  requirePatch(!fs.lstatSync(path.join(root, TRANSACTION), { throwIfNoEntry: false }),
+    '补丁事务恢复失败，请检查 .hub-patch-swap 目录并重启 Hub');
+}
+
+// 状态文件的原子替换是提交点。未提交时按相反顺序还原目录，恢复过程本身也能再次中断。
+export function recoverSwap(build: InstalledBuild): void {
+  const txn = path.join(build.installDir, TRANSACTION);
+  const stat = fs.lstatSync(txn, { throwIfNoEntry: false });
+  if (!stat) return;
+  requirePatch(stat.isDirectory(), '补丁事务目录异常');
+  const live = liveDirectory(build.installDir);
+  const old = path.join(txn, 'old');
+  const pending = path.join(txn, 'next');
+  const receipt = path.join(txn, 'transaction.json');
+  requirePatch(fs.lstatSync(receipt).isFile() &&
+    fs.readdirSync(txn).every(name => ['old', 'next', 'transaction.json'].includes(name)), '补丁事务目录异常');
+  const { id, baseCL, removing } = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  requirePatch(typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id) && typeof removing === 'boolean' &&
+    Number.isSafeInteger(baseCL) && baseCL > 0 && (!build.patch || build.patch.baseCL === baseCL), '补丁事务记录异常');
+  for (const dir of [old, pending, live]) {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })) inspectDirectory(dir, baseCL);
   }
-  if (backup) discard(backup);
+  const committed = removing ? !build.patch : build.patch?.installId === id;
+  if (!committed) {
+    if (!removing && !fs.existsSync(pending)) fs.renameSync(live, pending);
+    if (fs.existsSync(old)) {
+      requirePatch(!fs.existsSync(live), '补丁恢复遇到目录冲突，请检查 ZionHubPatch');
+      fs.renameSync(old, live);
+    }
+  }
+  // 先原子移出恢复路径，再清理，避免中途退出把清理当成第二次回滚。
+  const retired = path.join(build.installDir, '.hub-retired-' + randomUUID());
+  fs.renameSync(txn, retired);
+  discard(retired);
+}
+
+function swap(build: InstalledBuild, commit: Commit, next?: { dir: string; work: string; patch: InstalledPatch }): void {
+  const live = managedDir(build, !next);
+  const txn = path.join(build.installDir, TRANSACTION);
+  const temp = next?.work ?? fs.mkdtempSync(path.join(build.installDir, '.hub-prepare-'));
+  const id = randomUUID();
+  const baseCL = (next?.patch ?? build.patch)!.baseCL;
+  if (next) next.patch.installId = id;
+  try {
+    fs.writeFileSync(path.join(temp, 'transaction.json'), JSON.stringify({ id, baseCL, removing: !next }), { flush: true });
+    if (next) {
+      fs.renameSync(next.dir, path.join(temp, 'next'));
+      fs.rmdirSync(path.join(temp, 'ZionGame/Content'));
+      fs.rmdirSync(path.join(temp, 'ZionGame'));
+    }
+    fs.renameSync(temp, txn);
+  } catch (error) {
+    discard(temp);
+    throw error;
+  }
+  try {
+    if (fs.existsSync(live)) fs.renameSync(live, path.join(txn, 'old'));
+    if (next) fs.renameSync(path.join(txn, 'next'), live);
+    commit(next?.patch);
+  } catch (error) {
+    recoverSwap(build);
+    throw error;
+  }
+  recoverSwap({ ...build, patch: next?.patch });
 }
 
 function discard(work: string): void {
@@ -213,6 +337,11 @@ function discard(work: string): void {
 
 export function removePatch(build: InstalledBuild, commit: Commit): void {
   requirePatch(build.patch, '当前未安装补丁');
+  // 整个 Paks 已缺失时只需撤销记录，允许随后同步整包。
+  if (!fs.lstatSync(path.join(build.installDir, PAKS, MANAGED), { throwIfNoEntry: false })) {
+    commit();
+    return;
+  }
   swap(build, commit);
 }
 
@@ -255,9 +384,11 @@ export async function installPatch(
     requirePatch(downloaded === size && hash.digest('hex') === patch.zipSha256, '补丁 ZIP 校验失败');
     progress({ variant, phase: 'verifying', percent: -1, message: '正在解压并校验补丁' });
     const dir = await unpack(zip, work, files);
+    fs.unlinkSync(zip);
+    await verifyBaseTocs(build.installDir);
     await beforeSwap();
     checkBase(readBase(build), patch);
-    swap(build, commit, { dir, patch });
+    swap(build, commit, { dir, work, patch: { ...patch, files } });
   } finally {
     discard(work);
   }

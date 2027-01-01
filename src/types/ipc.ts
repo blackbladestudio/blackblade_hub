@@ -190,6 +190,7 @@ export interface StudioHubAPI {
     remoteVersion: string | null;
     localVersion: string | null;
     needsSync: boolean;
+    patchError?: string;
   }> | null; error?: string }>;
   launcherAbortInstall(): Promise<{ success: boolean }>;
 

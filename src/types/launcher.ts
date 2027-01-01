@@ -35,6 +35,7 @@ export interface InstalledBuild {
   installDir: string;
   size: number;
   patch?: InstalledPatch;
+  syncIncomplete?: boolean;
 }
 
 export interface PatchBase {
@@ -50,11 +51,16 @@ export interface InstalledPatch extends PatchBase {
   stream: string;
   manifestSha256: string;
   zipSha256: string;
+  // 旧版本未保存文件清单，重新安装一次即可补齐。
+  files?: Record<string, { bytes: number; sha256: string }>;
+  installId?: string;
+  needsRepair?: boolean;
 }
 
 export interface PatchStatus {
   baseVersion: string;
   baseCL: number;
+  repair?: boolean;
   latest?: InstalledPatch & { size: number };
 }
 

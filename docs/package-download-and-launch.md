@@ -43,9 +43,13 @@ ipc/launcher.ts           ← IPC handler 注册
 
 默认在 MinIO 的 `builds-client/ProjectZion/Patches/Win64/<配置>/<基包版本>/` 下读取 `latest.json`。只有对应配置、基包版本、CL 和校验清单摘要一致时，才提供安装。安装时重新检查发布指针，下载对应版本的 `Patch.json` 和 `Patch.zip`，逐级核对 SHA256。缺少发布指针表示暂无可用补丁。
 
-Hub 在游戏根目录暂存并验证四个 `ZionPatch<基包CL>_1_P` 文件，通过目录重命名切换到 `ZionGame/Content/Paks/ZionHubPatch`。UE 会递归扫描这个目录。安装记录保存在 `launcher-state.json` 的 `installed.<配置>.patch`，原始 `version.txt` 保持不变。同步整包开始改写文件前会撤下旧补丁，即使后续同步中断，也应先完成整包同步再重新安装补丁。
+Hub 在游戏根目录暂存并验证四个 `ZionPatch<基包CL>_1_P` 文件，通过目录重命名切换到 `ZionGame/Content/Paks/ZionHubPatch`。UE 会递归扫描这个目录。安装记录保存在 `launcher-state.json` 的 `installed.<配置>.patch`，原始 `version.txt` 保持不变。切换过程中 Hub 异常退出时，下次读取安装记录会根据 `.hub-patch-swap` 的事务记录恢复到最近一次已提交的版本。请勿手动删除该目录。
 
-手动解压过补丁时，先将这组补丁文件移出整个 `Paks` 目录，避免同时挂载多份。请保留基包原有文件。
+「检测更新」同时检查所选整包和已安装基包的可用补丁。安装前会检查基包实际的 global 和 pakchunk 容器索引。启动时检查补丁文件集合与大小，「校验文件完整性」还会对补丁执行 SHA256 校验。文件损坏或缺少历史清单时，点击「修复补丁」安装当前可用的累计版本。离线时可以移除 Hub 管理的补丁。
+
+同步整包开始改写文件前会撤下旧补丁并记录同步未完成状态。中断后 Hub 会禁止启动和安装补丁。请在游戏管理页选择要恢复的整包并重新同步。若整包提供 SHA256 清单，恢复时会逐个校验清单中的文件并补下载不符的文件。
+
+手动解压过补丁时，先将这组补丁文件移出游戏安装目录下的 `ZionGame/Content/Paks`、`ZionGame/Saved/Paks` 和 `Engine/Content/Paks`。Hub 会递归检查这些目录，发现冲突会提示具体路径。请保留基包原有文件。
 
 ---
 

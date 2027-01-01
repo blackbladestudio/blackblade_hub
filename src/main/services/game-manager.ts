@@ -51,6 +51,10 @@ function getStatePath(): string {
 }
 
 export function loadState(): LauncherState {
+  return readState(true);
+}
+
+function readState(recover: boolean): LauncherState {
   let state: LauncherState = { installBaseDir: '', installed: {} };
   try {
     const p = getStatePath();
@@ -67,6 +71,13 @@ export function loadState(): LauncherState {
     if (entry && !fs.existsSync(entry.installDir)) {
       delete state.installed[variant];
       dirty = true;
+    } else if (recover && entry) {
+      try {
+        patches.recoverSwap(entry);
+      } catch (error) {
+        // 单个目录异常不能阻断其他配置，实际使用该目录前仍会检查事务。
+        console.warn('[launcher] 补丁恢复失败', variant, error);
+      }
     }
   }
   // If the default variant is no longer installed, clear the stale default.
@@ -83,7 +94,7 @@ export function saveState(state: LauncherState): void {
   const p = getStatePath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const temp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(state, null, 2), 'utf-8');
+  fs.writeFileSync(temp, JSON.stringify(state, null, 2), { encoding: 'utf-8', flush: true });
   fs.renameSync(temp, p);
 }
 
@@ -120,13 +131,16 @@ function patchBuild(variant: GameVariant): InstalledBuild {
   if (variant !== 'Test' && variant !== 'Development') throw new Error('此配置不支持补丁');
   const build = loadState().installed[variant];
   if (!build || build.variant !== variant) throw new Error('请先安装对应的游戏基包');
+  patches.assertRecovered(build.installDir);
   return build;
 }
 
 function commitPatch(build: InstalledBuild, patch?: InstalledPatch): void {
-  const state = loadState();
+  // 同步切换正在等待这次提交，不能在这里触发回滚。
+  const state = readState(false);
   const current = state.installed[build.variant];
   if (!current || current.installDir !== build.installDir || current.version !== build.version ||
+      current.patch?.installId !== build.patch?.installId ||
       current.patch?.manifestSha256 !== build.patch?.manifestSha256) {
     throw new Error('本地安装已变化，请刷新后重试');
   }
@@ -153,12 +167,23 @@ export async function removePatch(variant: GameVariant, hash: string): Promise<v
   await changeGame(variant, build.installDir, async () => patches.removePatch(build, () => commitPatch(build)));
 }
 
-// 获取整包清单后、改写目录前先撤下补丁，防止同步中断后仍然加载旧补丁。
-function detachPatch(variant: GameVariant, installDir: string): void {
-  const build = loadState().installed[variant];
-  if (build?.patch && !path.relative(build.installDir, installDir)) {
-    patches.removePatch(build, () => commitPatch(build));
-  }
+// 远端清单或 ZIP 就绪后才进入写入阶段。标记早于任何改写，只有最终提交整包才能清除。
+async function beginSync(variant: GameVariant, installDir: string): Promise<boolean> {
+  await requireIdle(variant, installDir);
+  const state = loadState();
+  const build = state.installed[variant];
+  patches.assertRecovered(installDir);
+  const current = build && !path.relative(build.installDir, installDir);
+  if (variant !== 'Shipping') patches.checkManualPatches(installDir, !!(current && build.patch));
+  if (!current) return false;
+  const markIncomplete = () => {
+    state.installed[variant] = { ...build, patch: undefined, syncIncomplete: true };
+    saveState(state);
+  };
+  // 补丁撤下与中断标记一起提交。撤下失败且尚未改写整包时保留原状态。
+  if (build.patch) patches.removePatch(build, markIncomplete);
+  else if (!build.syncIncomplete) markIncomplete();
+  return !!build.syncIncomplete;
 }
 
 function emitProgress(win: BrowserWindow | null, progress: DownloadProgress): void {
@@ -377,7 +402,7 @@ async function installDirectoryBuild(
   const totalSize = remoteObjects.reduce((sum, obj) => sum + obj.size, 0);
   const totalFiles = remoteObjects.length;
   if (!totalFiles) throw new Error('远端整包为空');
-  detachPatch(variant, installDir);
+  const interrupted = await beginSync(variant, installDir);
 
   // 本地目录只遍历一次，同步计划与多余文件清理共用同一份结果
   const localFiles = listLocalFiles(installDir);
@@ -489,7 +514,50 @@ async function installDirectoryBuild(
     });
   }
 
+  if (interrupted && remoteObjects.some(obj => normalizeObjectRelativePath(obj.key, prefix) === 'checksums.txt')) {
+    await repairInterruptedSync(minioConfig, prefix, remoteObjects, installDir, variant, win);
+  }
   return remoteObjects;
+}
+
+// 中断后可能混有大小相同、时间更新的其他版本文件。仅恢复时逐个比对远端清单并补下载。
+async function repairInterruptedSync(config: MinioConfig, prefix: string, objects: McListObject[],
+  dir: string, variant: GameVariant, win: BrowserWindow | null): Promise<void> {
+  emitProgress(win, { variant, phase: 'verifying', percent: -1, message: '正在校验上次中断的整包同步' });
+  const remote = new Map(objects.map(obj => [normalizeObjectRelativePath(obj.key, prefix), obj]));
+  const key = (name: string) => prefix.replace(/\/+$/, '') + '/' + name;
+  const index = remote.get('checksums.txt')!;
+  const chunks: Buffer[] = [];
+  for await (const chunk of await minio.getObjectStream(config, key('checksums.txt'))) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  if (bytes.length !== index.size) throw new Error('整包校验清单已变化，请重新同步');
+  const seen = new Set<string>();
+  const contents = bytes.toString('utf8').replace(/^\uFEFF/, '');
+  const fileCount = /^# files=(\d+)$/m.exec(contents)?.[1];
+  for (const line of contents.split(/\r?\n/)) {
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([a-f0-9]{64})\s+(.+)$/i.exec(line);
+    if (!match) throw new Error('整包校验清单格式错误');
+    const [, digest, name] = match;
+    const obj = remote.get(name);
+    if (!obj || seen.has(name) || /[:\\]|(^|\/)\.\.?(\/|$)|^\//.test(name)) throw new Error(`整包清单与文件不符 ${name}`);
+    seen.add(name);
+    const file = path.join(dir, name);
+    if (seen.size % 50 === 0 || obj.size >= LARGE_FILE_THRESHOLD) {
+      emitProgress(win, { variant, phase: 'verifying', percent: Math.floor(seen.size * 100 / remote.size),
+        message: '恢复整包校验 ' + name });
+    }
+    if (fs.existsSync(file) && await patches.hashFile(file) === digest.toLowerCase()) continue;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (obj.size === 0) fs.writeFileSync(file, '');
+    else await streamDownloadFile(config, key(name), file, obj.size, () => {}, obj.lastModified);
+    if (await patches.hashFile(file) !== digest.toLowerCase()) throw new Error(`整包文件校验失败 ${name}`);
+  }
+  if (!seen.size || (fileCount && seen.size !== Number(fileCount)) ||
+      [...remote.keys()].some(name => name.startsWith('ZionGame/Content/Paks/') && !seen.has(name))) {
+    throw new Error('整包校验清单记录不完整');
+  }
+  fs.writeFileSync(path.join(dir, 'checksums.txt'), bytes);
 }
 
 interface DownloadMeta {
@@ -916,7 +984,7 @@ async function installZipBuild(
 
     emitProgress(win, { variant, phase: 'extracting', percent: 50, message: '正在解压...' });
 
-    detachPatch(variant, installDir);
+    await beginSync(variant, installDir);
     if (fs.existsSync(installDir)) {
       fs.rmSync(installDir, { recursive: true, force: true });
     }
@@ -982,11 +1050,21 @@ async function installGameFiles(
     }
 
     const remoteVersionContent = await getRemoteVersionContent(minioConfig, build);
+    if (remoteVersionContent === null && build.isDirectory &&
+        (fs.existsSync(versionFilePath) || fs.existsSync(path.join(installDir, 'checksums.txt')))) {
+      throw new Error('读取远端版本失败，请重新同步整包');
+    }
     if (remoteVersionContent !== null) {
       fs.mkdirSync(path.dirname(versionFilePath), { recursive: true });
       fs.writeFileSync(versionFilePath, remoteVersionContent, 'utf-8');
     } else {
       try { fs.unlinkSync(versionFilePath); } catch { /* ignore */ }
+    }
+
+    // 远端声明提供校验清单时不能把缺清单的安装标记为完成。
+    if (build.isDirectory && /^CHECKSUMS=checksums\.txt$/m.test(remoteVersionContent ?? '') &&
+        !fs.existsSync(path.join(installDir, 'checksums.txt'))) {
+      throw new Error('整包缺少校验清单，请重新同步');
     }
 
     // Resolve exe path
@@ -997,7 +1075,10 @@ async function installGameFiles(
       const detected = findExeInDirectory(installDir);
       exePath = detected || path.join(installDir, 'Game.exe');
     }
-    console.log('[launcher] detected exe:', exePath, 'exists:', fs.existsSync(exePath));
+    if (!fs.statSync(exePath, { throwIfNoEntry: false })?.isFile() &&
+        !fs.statSync(path.join(installDir, 'SEFVGame.exe'), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('整包缺少游戏可执行文件，请重新同步');
+    }
 
     const installed: InstalledBuild = {
       version: build.version,
@@ -1076,6 +1157,7 @@ export function launchBuild(variant: GameVariant): number {
     throw new Error('安装目录不存在: ' + installed.installDir);
 
   let exeToLaunch = installed.exePath;
+  patches.assertRecovered(installed.installDir);
   patches.assertLaunchablePatch(installed);
   const preferRoot = path.join(installed.installDir, 'SEFVGame.exe');
   if (fs.existsSync(preferRoot)) {
@@ -1218,6 +1300,7 @@ export interface VersionCheckResult {
   localVersion: string | null;
   remoteVersion: string | null;
   needsSync: boolean;
+  patchVersion?: string;
   latestBuild: BuildInfo | null;
 }
 
@@ -1241,6 +1324,7 @@ export async function checkForUpdates(
   const results: VersionCheckResult[] = [];
 
   for (const variant of GAME_VARIANTS) {
+    if (selected && variant !== selected.variant) continue;
     const installed = state.installed[variant];
     const localVersion = installed ? getLocalVersion(launcherConfig.installDir, variant) : null;
 
@@ -1273,9 +1357,19 @@ export async function checkForUpdates(
       console.log('[checkForUpdates] no latestBuild for variant:', variant);
     }
 
+    if (installed?.syncIncomplete) needsSync = true;
+    let patchVersion: string | undefined;
+    if (!selected && installed && !installed.syncIncomplete && variant !== 'Shipping') {
+      try {
+        patchVersion = (await checkPatch(variant, minioConfig, launcherConfig.prefix)).latest?.version;
+      } catch (error) {
+        console.warn('[launcher] 启动时补丁检查失败', variant, error);
+      }
+    }
     results.push({
       variant,
       installed: !!installed,
+      patchVersion,
       localVersion,
       remoteVersion,
       needsSync,
@@ -1287,6 +1381,7 @@ export async function checkForUpdates(
 }
 
 export interface ForceCheckResult {
+  patchError?: string;
   variant: GameVariant;
   installed: boolean;
   remoteFileCount: number;
@@ -1314,6 +1409,7 @@ export async function forceCheckUpdates(
   const results: ForceCheckResult[] = [];
 
   for (const variant of GAME_VARIANTS) {
+    if (selected && variant !== selected.variant) continue;
     const installed = state.installed[variant];
     const localVersion = installed ? getLocalVersion(launcherConfig.installDir, variant) : null;
 
@@ -1337,6 +1433,7 @@ export async function forceCheckUpdates(
       } else {
         const prefix = latestBuild.objectKey.replace(/\/+$/, '') + '/';
         const remoteObjects = await mcListObjects(minioConfig, minioConfig.bucket, prefix);
+        if (!remoteObjects.length) throw new Error('远端整包为空，无法校验');
         remoteFileCount = remoteObjects.length;
 
         const installDir = path.join(launcherConfig.installDir, variant);
@@ -1377,9 +1474,24 @@ export async function forceCheckUpdates(
       }
     }
 
+    if (installed?.syncIncomplete) needsSync = true;
+    let patchError: string | undefined;
+    if (installed && variant !== 'Shipping' && !installed.syncIncomplete) {
+      if (changing === variant) throw new Error('正在修改游戏文件，请稍后校验');
+      patches.assertRecovered(installed.installDir);
+      try {
+        await patches.verifyPatch(installed);
+      } catch (error) {
+        patchError = error instanceof Error ? error.message : String(error);
+        if (error instanceof patches.PatchHashError && installed.patch && !installed.patch.needsRepair && changing !== variant) {
+          commitPatch(installed, { ...installed.patch, needsRepair: true });
+        }
+      }
+    }
     results.push({
       variant,
       installed: !!installed,
+      patchError,
       remoteFileCount,
       localFileCount,
       missingFiles,

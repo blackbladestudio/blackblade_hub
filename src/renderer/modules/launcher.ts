@@ -147,7 +147,7 @@ export async function refreshGameCardStatus(): Promise<void> {
     } else {
       iconEl.textContent = '▶';
       nameEl.textContent = '启动游戏';
-      statusEl.textContent = b.patch ? `${launchVariant} ${b.patch.version} · CL ${b.patch.targetCL}`
+      statusEl.textContent = b.syncIncomplete ? launchVariant + ' 整包同步未完成' : b.patch ? `${launchVariant} ${b.patch.version} · CL ${b.patch.targetCL}`
         : `${launchVariant} ${b.version} ${b.buildNumber}`;
       statusEl.className = 'launch-game-status installed';
     }
@@ -431,46 +431,15 @@ function renderVariant(variant: GameVariant): void {
     (document.getElementById('launcher-more-wrap') as HTMLElement).style.display = 'none';
   } else {
     btnInstall.style.display = 'none';
-    btnLaunch.style.display = '';
-    (document.getElementById('launcher-btn-update') as HTMLElement).style.display = 'none';
+    btnLaunch.style.display = installed.syncIncomplete ? 'none' : '';
+    document.getElementById('launcher-btn-update')!.style.display = installed.syncIncomplete ? '' : 'none';
+    if (installed.syncIncomplete) document.getElementById('launcher-local-version')!.textContent = '整包同步未完成，请重新同步';
     (document.getElementById('launcher-more-wrap') as HTMLElement).style.display = '';
 
     // 「设为/取消默认启动」：已是默认时高亮并提供取消入口
     const isDefault = defaultVariant === variant;
     btnSetDefault.classList.toggle('highlight', isDefault);
     btnSetDefault.textContent = isDefault ? '✓ 取消默认启动' : '⭐ 设为默认启动';
-  }
-}
-
-async function checkVersionUpdate(
-  variant: GameVariant,
-  installed: InstalledBuild,
-  build: BuildInfo,
-): Promise<void> {
-  const btnUpdate = document.getElementById('launcher-btn-update') as HTMLElement;
-
-  const dirHasUpdate = installed.version !== build.version || installed.buildNumber !== build.buildNumber;
-  if (dirHasUpdate) {
-    btnUpdate.style.display = '';
-    return;
-  }
-
-  try {
-    const result = await window.studioHub.launcherCheckUpdates(variant, build.objectKey);
-    if (result.hasUpdate) {
-      btnUpdate.style.display = '';
-      const localInfoEl = document.getElementById('launcher-local-info')!;
-      const versionEl = document.getElementById('launcher-local-version')!;
-      if (result.localVersion && result.remoteVersion) {
-        versionEl.textContent = `${installed.version} ${installed.buildNumber} → ${result.remoteVersion}`;
-        localInfoEl.classList.add('has-update');
-      }
-    } else {
-      btnUpdate.style.display = 'none';
-    }
-  } catch {
-    const dirFallback = installed.version !== build.version || installed.buildNumber !== build.buildNumber;
-    btnUpdate.style.display = dirFallback ? '' : 'none';
   }
 }
 
@@ -486,14 +455,14 @@ function updatePatchButtons(): void {
 }
 
 // 补丁只匹配已安装的基包，与上方选中的待下载整包无关。
-async function refreshPatch(): Promise<void> {
+async function refreshPatch(): Promise<{ version?: string; error?: string } | undefined> {
   const request = ++patchRequest;
   const variant = currentVariant;
   const build = getInstalledBuild(variant);
   const panel = document.getElementById('launcher-patch')!;
   panel.hidden = !build || variant === 'Shipping' || isInstalling;
   offeredHash = '';
-  if (!build || panel.hidden) return;
+  if (!build || panel.hidden) return variant === 'Shipping' ? {} : undefined;
   const current = document.getElementById('launcher-patch-current')!;
   const label = document.getElementById('launcher-patch-status')!;
   const apply = document.getElementById('launcher-patch-apply')!;
@@ -517,15 +486,18 @@ async function refreshPatch(): Promise<void> {
       offeredHash = latest.manifestSha256;
       label.className = 'available';
       label.textContent = `可用补丁 ${latest.version} · CL ${latest.targetCL} · ${formatBytes(latest.size)}`;
-      apply.textContent = installed ? '更新补丁' : '安装补丁';
+      apply.textContent = data.repair ? '修复补丁' : installed ? '更新补丁' : '安装补丁';
+      if (data.repair) label.textContent = '本地补丁需要修复 · ' + label.textContent;
       apply.hidden = false;
     } else {
       label.textContent = installed ? '没有更新的补丁' : '此基包暂无补丁';
     }
+    return { version: data.latest?.version };
   } catch (error) {
     if (request !== patchRequest) return;
     label.className = 'error';
     label.textContent = error instanceof Error ? error.message : String(error);
+    return { error: label.textContent };
   } finally {
     if (request === patchRequest) refresh.disabled = false;
   }
@@ -547,7 +519,7 @@ async function changePatch(remove: boolean): Promise<void> {
     const result = remove ? await window.studioHub.launcherRemovePatch(variant, hash)
       : await window.studioHub.launcherInstallPatch(variant, hash);
     if (!result.success) throw new Error(result.error || `${action}失败`);
-    toast(remove ? `${variant} 已恢复基包` : `${variant} 补丁已安装，启动游戏后生效`);
+    toast(remove ? `${variant} 已移除 Hub 补丁` : `${variant} 补丁已安装，启动游戏后生效`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendLog('error', `[launcher] ${variant} ${action}失败 · ${message}`);
@@ -597,10 +569,7 @@ async function handleInstall(): Promise<void> {
   await pollRunningStatus();
 }
 
-/**
- * 快速检查：只比对远端与本地的 version.txt，不列举文件。
- * 日常「有没有新版本」用这个，秒级返回。
- */
+// 同时显示整包和本地基包的补丁结果，补丁更新不触发整包同步。
 async function handleQuickCheckUpdate(): Promise<void> {
   const btnCheck = document.getElementById('launcher-btn-check-update') as HTMLElement;
   const origText = btnCheck.textContent;
@@ -608,24 +577,21 @@ async function handleQuickCheckUpdate(): Promise<void> {
   btnCheck.setAttribute('disabled', 'true');
 
   try {
-    const selectedBuild = getSelectedBuild(currentVariant);
-    const result = await window.studioHub.launcherCheckUpdates(currentVariant, selectedBuild?.objectKey);
-    if (result.error) {
-      toast(`检测失败: ${result.error}`);
-      return;
+    const variant = currentVariant;
+    const key = getSelectedBuild(variant)?.objectKey;
+    const [result, patch] = await Promise.all([window.studioHub.launcherCheckUpdates(variant, key), refreshPatch()]);
+    if (!patch || variant !== currentVariant || key !== getSelectedBuild(variant)?.objectKey || isInstalling) return;
+    const messages: string[] = [];
+    if (result.error) messages.push('整包检查失败 ' + result.error);
+    else {
+      document.getElementById('launcher-btn-update')!.style.display = result.hasUpdate ? '' : 'none';
+      if (result.hasUpdate) messages.push('可同步整包 ' + (result.remoteVersion || ''));
     }
-
-    const btnUpdate = document.getElementById('launcher-btn-update') as HTMLElement;
-    if (result.hasUpdate) {
-      btnUpdate.style.display = '';
-      const from = result.localVersion || '无';
-      toast(result.remoteVersion ? `发现新版本: ${from} → ${result.remoteVersion}` : '发现可用更新');
-    } else {
-      btnUpdate.style.display = 'none';
-      toast('已是最新版本');
-    }
+    if (patch.error) messages.push('补丁检查失败 ' + patch.error);
+    if (patch.version) messages.push('可用补丁 ' + patch.version);
+    toast(messages.join(' · ') || '已是最新版本');
   } catch (err) {
-    toast(`检测更新失败: ${err instanceof Error ? err.message : String(err)}`);
+    toast('检测失败 ' + (err instanceof Error ? err.message : String(err)));
   } finally {
     btnCheck.textContent = origText;
     btnCheck.removeAttribute('disabled');
@@ -644,8 +610,10 @@ async function handleForceCheckUpdate(): Promise<void> {
   btnCheck.setAttribute('disabled', 'true');
 
   try {
-    const selectedBuild = getSelectedBuild(currentVariant);
-    const result = await window.studioHub.launcherForceCheckUpdates(currentVariant, selectedBuild?.objectKey);
+    const variant = currentVariant;
+    const key = getSelectedBuild(variant)?.objectKey;
+    const result = await window.studioHub.launcherForceCheckUpdates(variant, key);
+    if (variant !== currentVariant || key !== getSelectedBuild(variant)?.objectKey || isInstalling) return;
     if (result.error || !result.data) {
       toast(`校验失败: ${result.error || '未知错误'}`);
       return;
@@ -662,6 +630,7 @@ async function handleForceCheckUpdate(): Promise<void> {
       `[launcher] 文件校验结果 ${current.variant}: 远端 ${current.remoteFileCount}，本地 ${current.localFileCount}，缺失 ${current.missingFiles}，大小不一致 ${current.sizeMismatchFiles}`,
     );
 
+    if (current.patchError) void refreshPatch();
     if (current.needsSync) {
       const btnUpdate = document.getElementById('launcher-btn-update') as HTMLElement;
       btnUpdate.style.display = '';
@@ -672,11 +641,13 @@ async function handleForceCheckUpdate(): Promise<void> {
         reasons.push(`版本 ${current.localVersion ?? '无'} → ${current.remoteVersion}`);
       }
       const diffCount = current.missingFiles + current.sizeMismatchFiles;
-      toast(`校验发现 ${diffCount} 个差异${reasons.length > 0 ? '，' + reasons.join('，') : ''}`);
+      if (current.patchError) reasons.push(current.patchError);
+      const summary = diffCount ? '校验发现 ' + diffCount + ' 个差异' : '整包需要同步';
+      toast([summary, ...reasons].join('，'));
     } else {
       const btnUpdate = document.getElementById('launcher-btn-update') as HTMLElement;
       btnUpdate.style.display = 'none';
-      toast('所有文件校验通过，无需更新');
+      toast(current.patchError || '基包文件大小及已安装补丁校验通过');
     }
   } catch (err) {
     toast(`校验失败: ${err instanceof Error ? err.message : String(err)}`);

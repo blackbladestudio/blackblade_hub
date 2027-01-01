@@ -151,16 +151,17 @@ if (!gotTheLock) {
     const config = loadConfig();
     if (config.minio?.endpoint && config.launcher?.prefix) {
       gameManager.checkForUpdates(config.minio, config.launcher).then((results) => {
-        const updates = results.filter((r) => r.needsSync);
+        const updates = results.filter((r) => r.needsSync || r.patchVersion);
         if (updates.length > 0) {
           for (const r of updates) {
-            console.log(`[hub] ${r.variant} 有新版本: ${r.remoteVersion} (当前: ${r.localVersion})`);
+            console.log('[hub] 发现游戏更新', r.variant, r.remoteVersion, r.patchVersion);
           }
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('launcher-update-available', updates.map((r) => ({
               variant: r.variant,
               localVersion: r.localVersion,
-              remoteVersion: r.remoteVersion,
+              remoteVersion: [r.needsSync && (r.remoteVersion || '整包同步'), r.patchVersion && '补丁 ' + r.patchVersion]
+                .filter(Boolean).join(' / '),
             })));
           }
         }
