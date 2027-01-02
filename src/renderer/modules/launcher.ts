@@ -486,6 +486,10 @@ async function refreshPatch(): Promise<{ version?: string; error?: string } | un
       offeredHash = latest.manifestSha256;
       label.className = 'available';
       label.textContent = `可用补丁 ${latest.version} · CL ${latest.targetCL} · ${formatBytes(latest.size)}`;
+      if (latest.components) {
+        label.textContent += ' · ' + (latest.components.join(' + ') || '恢复基包文件') +
+          ' · 需可用空间 ' + formatBytes(latest.requiredBytes!) + ' · 安装期间请勿启动游戏';
+      }
       apply.textContent = data.repair ? '修复补丁' : installed ? '更新补丁' : '安装补丁';
       if (data.repair) label.textContent = '本地补丁需要修复 · ' + label.textContent;
       apply.hidden = false;

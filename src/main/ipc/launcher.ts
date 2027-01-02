@@ -100,7 +100,8 @@ export function registerLauncherHandlers(getMainWindow: () => BrowserWindow | nu
 
   ipcMain.handle('launcher:remove-patch', tracked(async (_event, variant: GameVariant, hash: string) => {
     try {
-      await gameManager.removePatch(variant, hash);
+      const { minio, launcher } = loadConfig();
+      await gameManager.removePatch(variant, hash, minio, launcher?.prefix);
       return { success: true };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };

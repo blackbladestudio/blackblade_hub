@@ -41,7 +41,11 @@ ipc/launcher.ts           ← IPC handler 注册
 
 在「游戏管理」中选择已安装的 Test 或 Development。Hub 按本机 `version.txt` 和 `checksums.txt` 检查可用补丁。切换上方远程整包的下拉选项不会改变补丁匹配对象。退出游戏后点击「安装补丁」或「更新补丁」，下次启动生效。累计补丁可以直接升级至最新版本。离线时仍可点击「移除补丁」恢复基包。
 
-默认在 MinIO 的 `builds-client/ProjectZion/Patches/Win64/<配置>/<基包版本>/` 下读取 `latest.json`。只有对应配置、基包版本、CL 和校验清单摘要一致时，才提供安装。安装时重新检查发布指针，下载对应版本的 `Patch.json` 和 `Patch.zip`，逐级核对 SHA256。缺少发布指针表示暂无可用补丁。
+Hub 优先读取 MinIO 的 `builds-client/ProjectZion/PatchesV2/Win64/<配置>/<基包版本>/latest.json`。首次查询确认没有 V2 指针时读取旧的 `Patches/Win64` 资源版。已接受 V2 后记录最高序号，索引消失、验签失败或回退均停止更新。旧资源补丁继续使用 `Patch.json` 和 `Patch.zip`，无法写入脚本或程序。V2 在发布方配置公钥、发布匹配的 Hub 并完成签名验收后启用。
+
+V2 按实际文件摘要复用本地组件，界面展示本次下载量、类型和空间预估。AS 和 Win64 直接替换清单中允许的原件，Lua 仅写入本安装目录下的 `ZionGame/Saved/PersistentDownloadDir/Content/Script`。安装期间不要手动运行 EXE。启动时校验签名及生效文件。原件备份完整时可离线移除，缺少备份时需要联网从同一基包恢复。首次遇到已有手工覆盖会停止，修复或移除时发现受管脚本或程序被改写，会保留到安装目录旁的 `.hub-conflict-*`。
+
+V2 生效期间根目录的 `.hub-patch-swap` 会持续存在，保存原件和恢复信息。旧版 2.4.5 会拒绝操作该安装目录。降级前请先用新版移除补丁，勿手动清理备份、覆盖文件或安装记录。
 
 Hub 在游戏根目录暂存并验证四个 `ZionPatch<基包CL>_1_P` 文件，通过目录重命名切换到 `ZionGame/Content/Paks/ZionHubPatch`。UE 会递归扫描这个目录。安装记录保存在 `launcher-state.json` 的 `installed.<配置>.patch`，原始 `version.txt` 保持不变。切换过程中 Hub 异常退出时，下次读取安装记录会根据 `.hub-patch-swap` 的事务记录恢复到最近一次已提交的版本。请勿手动删除该目录。
 

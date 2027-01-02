@@ -114,6 +114,217 @@ function fixture(t, variant = 'Test') {
   return { root, dir, live, build, keys, install, publish };
 }
 
+// 使用一次性验收密钥，不在仓库内保存任何可签名的密钥。
+function signedFixture(t) {
+  const f = fixture(t);
+  const crypto = require('node:crypto');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const key = require('../dist/main/services/game-patch-key.json');
+  const original = key.publicKey;
+  key.publicKey = Buffer.concat([Buffer.from('4543533120000000','hex'), ...[jwk.x,jwk.y].map(s=>Buffer.from(s,'base64url'))]).toString('base64');
+  t.after(() => { key.publicKey = original; });
+  const folder = 'ProjectZion/PatchesV2/Win64/Test/2.4.10/';
+  const paths = {
+    AngelScript: 'ZionGame/Script/UI/View.as',
+    Lua: 'ZionGame/Saved/PersistentDownloadDir/Content/Script/UI/View.lua',
+    Win64: 'ZionGame/Binaries/Win64/ZionGame-Win64-Test.exe',
+  };
+  const base = name => paths[name].replace('Saved/PersistentDownloadDir/', '');
+  const file = name => path.join(f.dir, paths[name]);
+  let sums = baseChecksums;
+  for (const name in paths) {
+    const original = 'original-' + name;
+    sums += sha(original) + '  ' + base(name) + '\n';
+    fs.mkdirSync(path.dirname(path.join(f.dir, base(name))), {recursive:true});
+    fs.writeFileSync(path.join(f.dir, base(name)), original);
+    f.keys.set(prefix + '/Test/2.4.10/' + base(name), Buffer.from(original));
+  }
+  fs.writeFileSync(path.join(f.dir, 'checksums.txt'), sums);
+  const legacy = () => f.publish(1,{pointer:{baseChecksumsSha256:sha(sums)}});
+  const latest = folder + 'latest.json';
+  function publish(n, names = Object.keys(paths), mutate = () => {}) {
+    const version = '2.4.10.' + n, targetCL = 26605+n;
+    const components = names.map(name => {
+      const entries = name === 'Content' ? ['pak','sig','utoc','ucas'].map(ext =>
+        [paks+'/ZionHubPatch/ZionPatch26605_1_P.'+ext,Buffer.from(ext+'-1')]) :
+        [[paths[name],Buffer.from(name + '-' + n)]];
+      const zip = storedZip(entries);
+      f.keys.set(folder + version + '/' + name + '.zip', zip);
+      return { name, bytes:zip.length, sha256:sha(zip), files:Object.fromEntries(entries.map(([key,data])=>
+        [key,{bytes:data.length,sha256:sha(data),baseSha256:name==='Content'?null:sha('original-'+name)}])) };
+    });
+    const data = {schema:2,baseVersion:'2.4.10',baseCL:26605,baseChecksumsSha256:sha(sums),version,config:'Test',
+      compatibility:'client-only',platform:'Win64',stream:'//ZionDepot/release/zion_client_release_20261230',
+      components,targetCL,target:targetCL,skipped:[],coveredCLs:[targetCL]};
+    mutate(data);
+    const manifest = Buffer.from(JSON.stringify(data)), manifestSha256 = sha(manifest);
+    const signature = crypto.sign('sha256',Buffer.from('ZionPatchV2:'+manifestSha256),
+      {key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64');
+    const pointer = {schema:2,version,manifestSha256,signature};
+    f.keys.set(latest, Buffer.from(JSON.stringify(pointer)));
+    f.keys.set(folder+version+'/Patch.json', manifest);
+    return pointer;
+  }
+  return {...f, latest, legacy, file, publish, check:()=>patch.checkPatch(f.build,config,prefix),
+    remove:()=>patch.removePatch(f.build,()=>{f.build.patch=undefined})};
+}
+
+test('签名版从旧四件套迁移，复用资源，累计升级撤下旧文件，离线移除恢复原程序', async t => {
+  const f = signedFixture(t);
+  await f.install(f.legacy());
+  const v2 = f.publish(2,['Content','AngelScript','Lua','Win64']);
+  const content = [...f.keys.keys()].find(k=>k.endsWith('/Content.zip'));
+  f.keys.delete(content);
+  await f.install(v2);
+  await patch.verifyPatch(f.build);
+  assert.equal(fs.readFileSync(f.file('Win64'),'utf8'),'Win64-2');
+  assert.equal((await f.check()).latest,undefined);
+  await f.install(f.publish(3,['AngelScript']));
+  assert.equal(fs.readFileSync(f.file('Win64'),'utf8'),'original-Win64');
+  assert.equal(fs.existsSync(f.file('Lua')),false);
+  assert.equal(fs.existsSync(f.live),false);
+  f.remove();
+  assert.equal(fs.readFileSync(f.file('AngelScript'),'utf8'),'original-AngelScript');
+  assert.equal(fs.existsSync(path.join(f.dir,'.hub-patch-swap')),false);
+  f.keys.delete(f.latest);
+  await assert.rejects(f.check(),/拒绝降级/);
+});
+
+test('签名、基包、路径、回放均严格校验，不能回退到旧协议', async t => {
+  const f = signedFixture(t);
+  f.legacy();
+  const ptr = f.publish(2);
+  f.keys.set(f.latest,Buffer.from(JSON.stringify({...ptr,signature:'AA=='})));
+  await assert.rejects(f.check(),/签名/);
+  f.publish(2,['AngelScript'],d=>{d.config='Development'});
+  await assert.rejects(f.check());
+  f.publish(2,['Win64'],d=>{d.components[0].files={'ZionGame/Script/../bad.exe':{}}});
+  await assert.rejects(f.check());
+  f.publish(3);
+  await f.check();
+  f.publish(2);
+  await assert.rejects(f.check(),/回退/);
+  f.keys.delete(f.latest);
+  await assert.rejects(f.check(),/拒绝降级/);
+});
+
+test('同大小损坏会阻止启动，只重取损坏组件，恢复缺失备份',async t=>{
+  const f=signedFixture(t);
+  const ptr=f.publish(2);
+  await f.install(ptr);
+  fs.writeFileSync(f.file('Win64'),'Win64-X');
+  assert.throws(()=>patch.assertLaunchablePatch(f.build),/校验失败/);
+  fs.unlinkSync(path.join(f.dir,'.hub-patch-swap',sha('original-Win64')));
+  const status=await f.check();
+  const zip=[...f.keys.entries()].find(([k])=>k.endsWith('Win64.zip'))[1];
+  assert.equal(status.latest.size,zip.length);
+  assert.ok(status.repair);
+  await f.install(ptr);
+  await patch.verifyPatch(f.build);
+  f.remove();
+  assert.equal(fs.readFileSync(f.file('Win64'),'utf8'),'original-Win64');
+});
+
+test('替换中断与提交失败可回滚，提交后清理中断可重试',async t=>{
+  const f=signedFixture(t);
+  await f.install(f.publish(2));
+  const next=f.publish(3);
+  const rename=fs.renameSync;
+  const hook=t.mock.method(fs,'renameSync',(a,b)=>{
+    if(b===f.file('Win64') && a.endsWith('next2')) throw Error('busy');
+    rename(a,b);
+  });
+  await assert.rejects(f.install(next),/busy/);
+  hook.mock.restore();
+  await patch.verifyPatch(f.build);
+  await assert.rejects(f.install(next,()=>{throw Error('commit failed')}),/commit failed/);
+  await patch.verifyPatch(f.build);
+  const cleanup=t.mock.method(fs,'renameSync',(a,b)=>{
+    if(path.basename(b).startsWith('.hub-retired-'))throw Error('cleanup');
+    rename(a,b);
+  });
+  await assert.rejects(f.install(next),/cleanup/);
+  cleanup.mock.restore();
+  assert.throws(()=>patch.assertLaunchablePatch(f.build),/事务/);
+  patch.recoverSwap(f.build);
+  patch.recoverSwap(f.build);
+  await patch.verifyPatch(f.build);
+  assert.equal(f.build.patch.version,'2.4.10.3');
+});
+
+test('拒绝磁盘不足、下载损坏、下载时变版与用户已有覆盖',async t=>{
+  const f=signedFixture(t);
+  const ptr=f.publish(2);
+  const disk=t.mock.method(fs,'statfsSync',()=>({bavail:0,bsize:1}));
+  await assert.rejects(f.install(ptr),/空间不足/);
+  disk.mock.restore();
+  const k=[...f.keys.keys()].find(k=>k.endsWith('/Lua.zip'));
+  const bytes=f.keys.get(k);
+  f.keys.set(k,Buffer.alloc(bytes.length));
+  await assert.rejects(f.install(ptr),/组件校验/);
+  f.keys.set(k,bytes);
+  const mock=minio.getObjectStream.mock;
+  mock.mockImplementation(async(_,key)=>{
+    if(key===k)f.publish(3);
+    return Readable.from([f.keys.get(key)]);
+  });
+  await assert.rejects(f.install(ptr),/版本已变化/);
+  fs.mkdirSync(path.dirname(f.file('Lua')),{recursive:true});
+  fs.writeFileSync(f.file('Lua'),'local');
+  await assert.rejects(f.install(f.publish(3)),/冲突/);
+  assert.equal(fs.readFileSync(f.file('Lua'),'utf8'),'local');
+  assert.equal(fs.readFileSync(f.file('AngelScript'),'utf8'),'original-AngelScript');
+});
+
+test('进程在切换脚本后或状态提交后退出，下次启动保持同一个完整版本', async t => {
+  const f = signedFixture(t);
+  await f.install(f.publish(2));
+  const pub = require('../dist/main/services/game-patch-key.json').publicKey;
+  const run = committed => {
+    manager.saveState({ installed: { Test: f.build }, installBaseDir: f.root });
+    const child = require('node:child_process').spawnSync(process.execPath, ['-'], { windowsHide: true, encoding: 'utf8',
+      input: "const fs=require('node:fs'),manager=require('./dist/main/services/game-manager');" +
+        "require('./dist/main/services/game-patch-key.json').publicKey=" + JSON.stringify(pub) + ";" +
+        "const patch=require('./dist/main/services/game-patch'),state=manager.loadState(),build=state.installed.Test;" +
+        "const rename=fs.renameSync;fs.renameSync=(a,b)=>{rename(a,b);" +
+        (committed ? "" : "if(b.endsWith('View.as'))process.exit(73);") + "};" +
+        "patch.removePatch(build,()=>{delete build.patch;manager.saveState(state);process.exit(73)});" });
+    assert.equal(child.status,73,child.stderr);
+    const restored = manager.loadState().installed.Test;
+    patch.assertLaunchablePatch(restored);
+    assert.equal(fs.readFileSync(f.file('AngelScript'),'utf8'),committed?'original-AngelScript':'AngelScript-2');
+    assert.equal(fs.readFileSync(f.file('Win64'),'utf8'),committed?'original-Win64':'Win64-2');
+    assert.equal(fs.existsSync(f.file('Lua')),!committed);
+  };
+  run(false);
+  run(true);
+});
+
+test('整包校验使用原件视图，开始同步先恢复脚本、主程序并撤下持久覆盖', async t => {
+  const f = signedFixture(t);
+  const {build,launcher} = remoteBase(f,t);
+  const sums = fs.readFileSync(path.join(f.dir,'checksums.txt'));
+  f.keys.set(build.objectKey+'checksums.txt',sums);
+  mc.mcListObjects.mock.mockImplementation(async()=>[...f.keys.entries()].filter(([k])=>k.startsWith(build.objectKey))
+    .map(([k,bytes])=>({key:k,size:bytes.length})));
+  await f.install(f.publish(2));
+  manager.saveState({installed:{Test:f.build},installBaseDir:f.root});
+  const [item] = await manager.forceCheckUpdates(config,launcher,{variant:'Test'});
+  assert.equal(item.needsSync,false);
+  assert.equal(item.patchError,undefined);
+  t.mock.method(mc,'mcMirror',async()=>{
+    assert.equal(fs.readFileSync(f.file('Win64'),'utf8'),'original-Win64');
+    assert.equal(fs.readFileSync(f.file('AngelScript'),'utf8'),'original-AngelScript');
+    assert.equal(fs.existsSync(f.file('Lua')),false);
+    throw Error('after restore');
+  });
+  await assert.rejects(manager.syncBuild(build,config,launcher,null),/after restore/);
+  const installed=manager.loadState().installed.Test;
+  assert.equal(installed.patch,undefined);
+  assert.equal(installed.syncIncomplete,true);
+});
+
 test('发现、安装、跳版更新与离线移除只操作专属目录，保持基包版本', async t => {
   const f = fixture(t);
   const check = () => patch.checkPatch(f.build, config, prefix + '/');
@@ -198,6 +409,7 @@ test('取消补丁下载不留下半个补丁或影响已安装版本', async t 
   let aborted = false;
   read.mockImplementation(async (_, key) => {
     const data = f.keys.get(key);
+    if (!data) throw Object.assign(Error(key), {code:'NoSuchKey'});
     if (!key.endsWith('Patch.zip')) return Readable.from([data]);
     assert.notEqual(key, normal);
     return Readable.from((async function* () {
@@ -346,7 +558,8 @@ test('子进程在首次安装、替换及移除的提交前后退出，重新�
       input: "const patch=require('./dist/main/services/game-patch');const manager=require('./dist/main/services/game-manager');" +
         "const minio=require('./dist/main/services/minio-client');const fs=require('node:fs');" +
         "const keys=new Map(" + JSON.stringify([...f.keys].map(([k, b]) => [k, b.toString('base64')])) + ");" +
-        "const get=k=>Buffer.from(keys.get(k),'base64');minio.getObjectStream=async(_,k)=>require('node:stream').Readable.from([get(k)]);" +
+        "const get=k=>{if(!keys.has(k))throw Object.assign(Error(k),{code:'NoSuchKey'});return Buffer.from(keys.get(k),'base64')};" +
+        "minio.getObjectStream=async(_,k)=>require('node:stream').Readable.from([get(k)]);" +
         "minio.ensureClient=()=>({statObject:async(_,k)=>({size:get(k).length})});" +
         "const state=manager.loadState(),build=state.installed.Test;" +
         (stopAfterOld ? "const rename=fs.renameSync;fs.renameSync=(a,b)=>{rename(a,b);if(b.endsWith('old'))process.exit(71)};" : "") +

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import extract from 'extract-zip';
+import * as v2 from './game-patch-v2';
 import type { MinioConfig } from '../../types/config';
 import type { DownloadProgress, InstalledBuild, InstalledPatch, PatchBase, PatchStatus } from '../../types/launcher';
 import { ensureClient, getObjectStream } from './minio-client';
@@ -141,7 +142,7 @@ export class PatchHashError extends Error {}
 
 export async function verifyPatch(build: InstalledBuild): Promise<void> {
   assertLaunchablePatch(build);
-  if (!build.patch) return;
+  if (!build.patch || build.patch.signed) return;
   const dir = liveDirectory(build.installDir);
   for (const name of names(build.patch.baseCL)) {
     if (await hashFile(path.join(dir, name)) !== build.patch.files![name].sha256) {
@@ -151,9 +152,16 @@ export async function verifyPatch(build: InstalledBuild): Promise<void> {
 }
 
 export function assertLaunchablePatch(build: InstalledBuild): void {
+  assertRecovered(build.installDir, build.patch);
   requirePatch(!build.syncIncomplete, '整包同步未完成，请重新同步整包');
   if (build.patch) {
     checkBase(readBase(build), build.patch);
+    if (build.patch.signed) {
+      managedDir(build);
+      try { v2.verifyInstalled(build); }
+      catch (e) { throw new PatchHashError(String(e)); }
+      return;
+    }
     requirePatch(patchIntact(managedDir(build), build.patch), '补丁损坏或缺少校验记录，请修复或移除补丁');
   } else if (build.variant !== 'Shipping') {
     checkManualPatches(build.installDir);
@@ -181,12 +189,19 @@ async function metadata(config: MinioConfig, key: string, limit: number, hash?: 
 }
 
 export async function checkPatch(build: InstalledBuild, config: MinioConfig, prefix: string): Promise<PatchStatus> {
+  assertRecovered(build.installDir, build.patch);
   const base = readBase(build);
   const dir = managedDir(build);
   if (build.patch) checkBase(base, build.patch);
+  const folder = prefixFor(prefix, base);
+  const signed = await v2.offer(build, base, config, folder.replace('/Patches/Win64/', '/PatchesV2/Win64/'));
+  if (signed) return v2.status(build, signed, { baseVersion: base.baseVersion, baseCL: base.baseCL });
+  return legacyOffer(build, base, dir, folder, config);
+}
+
+async function legacyOffer(build: InstalledBuild, base: PatchBase, dir: string, folder: string, config: MinioConfig): Promise<PatchStatus> {
   const status: PatchStatus = { baseVersion: base.baseVersion, baseCL: base.baseCL };
   if (build.patch && !patchIntact(dir, build.patch)) status.repair = true;
-  const folder = prefixFor(prefix, base);
   let pointer: InstalledPatch;
   try {
     pointer = await metadata(config, `${folder}/latest.json`, 16384);
@@ -203,7 +218,7 @@ export async function checkPatch(build: InstalledBuild, config: MinioConfig, pre
     /^[1-9]\d*$/.test(version.slice(base.baseVersion.length + 1)) &&
     Number.isSafeInteger(targetCL) && targetCL > base.baseCL &&
     typeof stream === 'string' && /^\/\/ZionDepot\/release\/zion_(?:client_)?release_[\w.-]+$/.test(stream) &&
-    HASH.test(manifestSha256) && HASH.test(zipSha256), '无效的 Release 补丁索引');
+    HASH.test(manifestSha256) && zipSha256 && HASH.test(zipSha256), '无效的 Release 补丁索引');
   if (build.patch) {
     if (build.patch.manifestSha256 === manifestSha256) {
       if (!status.repair) return status;
@@ -260,7 +275,11 @@ async function unpack(zip: string, work: string, files: Files): Promise<string> 
   return staged;
 }
 
-export function assertRecovered(root: string): void {
+export function assertRecovered(root: string, patch?: InstalledPatch): void {
+  if (patch?.signed) {
+    requirePatch(v2.ready(root, patch), '代码补丁事务未恢复，请重启 Hub');
+    return;
+  }
   requirePatch(!fs.lstatSync(path.join(root, TRANSACTION), { throwIfNoEntry: false }),
     '补丁事务恢复失败，请检查 .hub-patch-swap 目录并重启 Hub');
 }
@@ -271,6 +290,7 @@ export function recoverSwap(build: InstalledBuild): void {
   const stat = fs.lstatSync(txn, { throwIfNoEntry: false });
   if (!stat) return;
   requirePatch(stat.isDirectory(), '补丁事务目录异常');
+  if (v2.recover(build)) return;
   const live = liveDirectory(build.installDir);
   const old = path.join(txn, 'old');
   const pending = path.join(txn, 'next');
@@ -337,6 +357,12 @@ function discard(work: string): void {
 
 export function removePatch(build: InstalledBuild, commit: Commit): void {
   requirePatch(build.patch, '当前未安装补丁');
+  assertRecovered(build.installDir, build.patch);
+  if (build.patch.signed) {
+    checkBase(readBase(build), build.patch);
+    managedDir(build, true);
+    return v2.swap(build, commit);
+  }
   // 整个 Paks 已缺失时只需撤销记录，允许随后同步整包。
   if (!fs.lstatSync(path.join(build.installDir, PAKS, MANAGED), { throwIfNoEntry: false })) {
     commit();
@@ -350,8 +376,26 @@ export async function installPatch(
   progress: (event: DownloadProgress) => void, beforeSwap: () => Promise<void>, commit: Commit,
 ): Promise<void> {
   const { variant } = build;
-  const { latest } = await checkPatch(build, config, prefix);
-  requirePatch(latest && latest.manifestSha256 === expectedHash, '补丁版本已变化，请刷新后重试');
+  assertRecovered(build.installDir, build.patch);
+  const base = readBase(build);
+  const live = managedDir(build);
+  if (build.patch) checkBase(base, build.patch);
+  const remote = prefixFor(prefix, base).replace('/Patches/Win64/', '/PatchesV2/Win64/');
+  const signed = await v2.offer(build, base, config, remote);
+  if (signed) {
+    requirePatch(signed.patch.manifestSha256 === expectedHash, '补丁版本已变化，请刷新后重试');
+    await v2.ensureBackups(build, config, prefix);
+    return v2.install(build, config, remote, signed, progress, async () => {
+      await verifyBaseTocs(build.installDir);
+      requirePatch((await v2.offer(build, base, config, remote))?.patch.manifestSha256 === expectedHash,
+        '补丁版本已变化，请刷新后重试');
+      await beforeSwap();
+      checkBase(readBase(build), signed.patch);
+      managedDir(build);
+    }, commit);
+  }
+  const { latest } = await legacyOffer(build, base, live, prefixFor(prefix, base), config);
+  requirePatch(latest && !latest.signed && latest.manifestSha256 === expectedHash, '补丁版本已变化，请刷新后重试');
   const { size, ...patch } = latest;
   const folder = `${prefixFor(prefix, patch)}/${patch.version}`;
   const files = await readManifest(config, folder, patch, size);
@@ -386,6 +430,7 @@ export async function installPatch(
     const dir = await unpack(zip, work, files);
     fs.unlinkSync(zip);
     await verifyBaseTocs(build.installDir);
+    requirePatch(!await v2.offer(build, base, config, remote), '补丁版本已变化，请刷新后重试');
     await beforeSwap();
     checkBase(readBase(build), patch);
     swap(build, commit, { dir, work, patch: { ...patch, files } });

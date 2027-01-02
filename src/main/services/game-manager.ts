@@ -4,6 +4,7 @@ import { app, BrowserWindow } from 'electron';
 import { spawn, execFile, execSync } from 'child_process';
 import { promisify } from 'node:util';
 import * as patches from './game-patch';
+import { ensureBackups, baseStats } from './game-patch-v2';
 import extract from 'extract-zip';
 import type {
   LauncherState,
@@ -131,7 +132,7 @@ function patchBuild(variant: GameVariant): InstalledBuild {
   if (variant !== 'Test' && variant !== 'Development') throw new Error('此配置不支持补丁');
   const build = loadState().installed[variant];
   if (!build || build.variant !== variant) throw new Error('请先安装对应的游戏基包');
-  patches.assertRecovered(build.installDir);
+  patches.assertRecovered(build.installDir, build.patch);
   return build;
 }
 
@@ -161,21 +162,32 @@ export async function updatePatch(variant: GameVariant, config: MinioConfig, pre
     patch => commitPatch(build, patch)));
 }
 
-export async function removePatch(variant: GameVariant, hash: string): Promise<void> {
+export async function removePatch(variant: GameVariant, hash: string, config?: MinioConfig, prefix?: string): Promise<void> {
   const build = patchBuild(variant);
   if (!build.patch || build.patch.manifestSha256 !== hash) throw new Error('补丁已变化，请刷新后重试');
-  await changeGame(variant, build.installDir, async () => patches.removePatch(build, () => commitPatch(build)));
+  await changeGame(variant, build.installDir, async () => {
+    if (config && prefix && build.patch?.signed) {
+      await ensureBackups(build, config, prefix);
+      await requireIdle(variant, build.installDir);
+    }
+    patches.removePatch(build, () => commitPatch(build));
+  });
 }
 
 // 远端清单或 ZIP 就绪后才进入写入阶段。标记早于任何改写，只有最终提交整包才能清除。
-async function beginSync(variant: GameVariant, installDir: string): Promise<boolean> {
+async function beginSync(variant: GameVariant, installDir: string, config: MinioConfig, key: string): Promise<boolean> {
   await requireIdle(variant, installDir);
   const state = loadState();
   const build = state.installed[variant];
-  patches.assertRecovered(installDir);
   const current = build && !path.relative(build.installDir, installDir);
+  patches.assertRecovered(installDir, current ? build.patch : undefined);
   if (variant !== 'Shipping') patches.checkManualPatches(installDir, !!(current && build.patch));
   if (!current) return false;
+  if (build.patch?.signed) {
+    const root = /^(.+\/Win64)\//.exec(key);
+    if (root) await ensureBackups(build, config, root[1]);
+    await requireIdle(variant, installDir);
+  }
   const markIncomplete = () => {
     state.installed[variant] = { ...build, patch: undefined, syncIncomplete: true };
     saveState(state);
@@ -402,7 +414,7 @@ async function installDirectoryBuild(
   const totalSize = remoteObjects.reduce((sum, obj) => sum + obj.size, 0);
   const totalFiles = remoteObjects.length;
   if (!totalFiles) throw new Error('远端整包为空');
-  const interrupted = await beginSync(variant, installDir);
+  const interrupted = await beginSync(variant, installDir, minioConfig, prefix);
 
   // 本地目录只遍历一次，同步计划与多余文件清理共用同一份结果
   const localFiles = listLocalFiles(installDir);
@@ -984,7 +996,7 @@ async function installZipBuild(
 
     emitProgress(win, { variant, phase: 'extracting', percent: 50, message: '正在解压...' });
 
-    await beginSync(variant, installDir);
+    await beginSync(variant, installDir, minioConfig, objectKey);
     if (fs.existsSync(installDir)) {
       fs.rmSync(installDir, { recursive: true, force: true });
     }
@@ -1157,7 +1169,6 @@ export function launchBuild(variant: GameVariant): number {
     throw new Error('安装目录不存在: ' + installed.installDir);
 
   let exeToLaunch = installed.exePath;
-  patches.assertRecovered(installed.installDir);
   patches.assertLaunchablePatch(installed);
   const preferRoot = path.join(installed.installDir, 'SEFVGame.exe');
   if (fs.existsSync(preferRoot)) {
@@ -1439,6 +1450,7 @@ export async function forceCheckUpdates(
         const installDir = path.join(launcherConfig.installDir, variant);
         // 本地目录只走一次盘，文件数统计与同步计划共用
         const localStatMap = buildLocalStatMap(installDir);
+        if (installed.patch?.signed && !path.relative(installed.installDir, installDir)) baseStats(installed, localStatMap);
         localFileCount = localStatMap.size;
 
         const syncPlan = buildSyncPlan(remoteObjects, installDir, prefix, localStatMap);
@@ -1478,7 +1490,7 @@ export async function forceCheckUpdates(
     let patchError: string | undefined;
     if (installed && variant !== 'Shipping' && !installed.syncIncomplete) {
       if (changing === variant) throw new Error('正在修改游戏文件，请稍后校验');
-      patches.assertRecovered(installed.installDir);
+      patches.assertRecovered(installed.installDir, installed.patch);
       try {
         await patches.verifyPatch(installed);
       } catch (error) {
