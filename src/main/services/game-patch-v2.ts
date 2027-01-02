@@ -58,7 +58,7 @@ function kind(name: string, base: PatchBase): string {
   throw new Error('不支持的补丁路径 ' + name);
 }
 
-function files(build: InstalledBuild, patch?: InstalledPatch): Component[] {
+function files(build: InstalledBuild, patch?: InstalledPatch, checksums?: Buffer): Component[] {
   if (!patch?.signed) return [];
   const { manifest, signature } = patch.signed;
   check(sha(manifest) === patch.manifestSha256, '本地签名清单被修改');
@@ -75,7 +75,7 @@ function files(build: InstalledBuild, patch?: InstalledPatch): Component[] {
     data.coveredCLs.every((n: number, i: number) => Number.isSafeInteger(n) && n > (data.coveredCLs[i-1] ?? patch.baseCL)) &&
     Array.isArray(data.components) && data.components.length <= 4);
   const hashes = new Map<string, string>();
-  const raw = fs.readFileSync(path.join(build.installDir, 'checksums.txt'));
+  const raw = checksums ?? fs.readFileSync(safe(build.installDir, 'checksums.txt'));
   check(sha(raw) === patch.baseChecksumsSha256, '基包校验清单不符');
   for (const line of raw.toString().replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const m = /^([a-f0-9]{64})\s+(.+)$/i.exec(line);
@@ -127,8 +127,32 @@ function intact(root: string, pack: Component) {
   });
 }
 
+// UnLua 会优先加载持久目录。只接受当前已安装清单的文件，不能把目标版本当成授权来源。
+export function checkLua(build: InstalledBuild) {
+  checkLuaDirectory(build.installDir, files(build, build.patch));
+}
+
+export function checkLuaDirectory(root: string, packs: Component[] = []) {
+  const allowed = new Set(packs.filter(p => p.name === 'Lua').flatMap(p => Object.keys(p.files)));
+  const visit = (rel: string): void => {
+    const dir = safe(root, rel);
+    if (!stat(dir)) return;
+    check(stat(dir)?.isDirectory(), 'Lua 目录异常 ' + dir);
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const name = rel + '/' + entry.name;
+      check(!entry.isSymbolicLink(), 'Lua 目录含链接 ' + name);
+      if (entry.isDirectory()) visit(name);
+      else if (/\.lua$/i.test(entry.name)) {
+        check(entry.isFile() && allowed.has(name), '未登记的 Lua 覆盖冲突，请先移出 ' + path.join(root, name));
+      }
+    }
+  };
+  visit(LUA + 'Content/Script');
+}
+
 export function verifyInstalled(build: InstalledBuild) {
   const packs = files(build, build.patch);
+  checkLuaDirectory(build.installDir, packs);
   check(packs.every(p => intact(build.installDir, p)) &&
     (packs.some(p => p.name === 'Content') || !stat(safe(build.installDir, PAKS))),
     '代码或资源补丁校验失败，请修复或移除补丁');
@@ -222,7 +246,46 @@ function writeMarker(guard: string, installId: string) {
 export function ready(root: string, patch?: InstalledPatch) {
   const guard = safe(root, GUARD);
   return patch?.signed && patch.installId && stat(guard)?.isDirectory() && !stat(safe(guard, 'txn')) &&
+    stat(safe(guard, 'v2'))?.isFile() &&
     fs.readFileSync(safe(guard, 'v2'), 'utf8') === patch.installId;
+}
+
+// 只用于整包同步。重新核对原版本签名和远端清单后，允许补齐丢失的事务目录。
+// 已存在的未完成事务必须先按日志恢复，不得用新标记覆盖。
+export function validateRecovery(build: InstalledBuild, checksums: Buffer) {
+  const patch = build.patch;
+  check(patch?.signed && patch.installId && /^[a-f0-9-]{36}$/.test(patch.installId), '签名安装记录不完整');
+  const packs = files(build, patch, checksums);
+  checkLuaDirectory(build.installDir, packs);
+  const root = build.installDir;
+  const guard = safe(root, GUARD);
+  const missingMarker = stat(guard)?.isDirectory() && !stat(safe(guard, 'v2'));
+  if (missingMarker) {
+    const allowed = new Set(packs.filter(p => p.name === 'Win64' || p.name === 'AngelScript')
+      .flatMap(p => Object.values(p.files).map(f => f.baseSha256)));
+    check(fs.readdirSync(guard).every(name => allowed.has(name) && stat(safe(guard, name))?.isFile()),
+      '备份目录含未知文件或未完成的补丁事务');
+  } else if (stat(guard)) check(ready(root, patch), '补丁事务未恢复');
+  const id = patch.installId;
+  return (version: Buffer) => {
+    const temp = fs.mkdtempSync(path.join(root, '.hub-recover-'));
+    try {
+      for (const [name, data] of [['checksums.txt', checksums], ['version.txt', version]] as const) {
+        const live = safe(root, name);
+        if (hashFile(live) === sha(data)) continue;
+        const staged = path.join(temp, name);
+        fs.writeFileSync(staged, data, { flag: 'wx', flush: true });
+        fs.renameSync(staged, live);
+      }
+      if (!stat(guard)) {
+        writeMarker(temp, id);
+        fs.renameSync(temp, guard);
+      } else if (missingMarker) {
+        check(!stat(safe(guard, 'txn')) && !stat(safe(guard, 'v2')), '恢复时补丁目录发生变化');
+        writeMarker(guard, id);
+      }
+    } finally { if (stat(temp)) trash(temp); }
+  };
 }
 
 export function recover(build: InstalledBuild): boolean {
@@ -308,6 +371,7 @@ export function swap(build: InstalledBuild, commit: Commit, patch?: InstalledPat
   const active = !!build.patch?.signed;
   check(active ? ready(root, build.patch) : !stat(guard), '补丁事务未恢复');
   const old = files(build, build.patch);
+  checkLuaDirectory(build.installDir, old);
   const next = files(build, patch);
   const id = randomUUID();
   if (patch) patch.installId = id;

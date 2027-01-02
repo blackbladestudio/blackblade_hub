@@ -27,9 +27,14 @@ function sha256(bytes: Buffer): string {
 
 function readBase(build: InstalledBuild): PatchBase {
   requirePatch(!build.syncIncomplete, '整包同步未完成，请重新同步整包');
-  const { installDir, variant } = build;
+  const { installDir } = build;
+  return parseBase(build, fs.readFileSync(path.join(installDir, 'version.txt')), fs.readFileSync(path.join(installDir, 'checksums.txt')));
+}
+
+function parseBase(build: InstalledBuild, text: Buffer, checksums: Buffer): PatchBase {
+  const { variant } = build;
   requirePatch(variant === 'Test' || variant === 'Development', '仅支持 Test 和 Development 补丁');
-  const version = fs.readFileSync(path.join(installDir, 'version.txt'), 'utf8').trim();
+  const version = text.toString('utf8').trim();
   const fields = Object.fromEntries(version.split(/\r?\n/).map(line => line.split('=')));
   const match = /^(\d+\.\d+\.\d+)-([1-9]\d*)$/.exec(fields.VERSION);
   requirePatch(match && fields.CL === match[2] && Number.isSafeInteger(+match[2]) &&
@@ -37,7 +42,7 @@ function readBase(build: InstalledBuild): PatchBase {
     (!fields.MAJOR_VERSION || fields.MAJOR_VERSION === match[1]), '基包版本或配置不符，请重新同步整包');
   return {
     config: variant, baseVersion: match[1], baseCL: +match[2],
-    baseChecksumsSha256: sha256(fs.readFileSync(path.join(installDir, 'checksums.txt'))),
+    baseChecksumsSha256: sha256(checksums),
   };
 }
 
@@ -99,7 +104,10 @@ function inspectDirectory(dir: string, baseCL: number): void {
 
 function managedDir(build: InstalledBuild, removing = false): string {
   const dir = liveDirectory(build.installDir);
-  if (!removing) checkManualPatches(build.installDir, !!build.patch);
+  if (!removing) {
+    checkManualPatches(build.installDir, !!build.patch);
+    v2.checkLua(build);
+  }
   if (fs.lstatSync(dir, { throwIfNoEntry: false })) {
     requirePatch(build.patch, '补丁目录未登记，请先检查 ZionHubPatch 目录');
     inspectDirectory(dir, build.patch.baseCL);
@@ -165,6 +173,7 @@ export function assertLaunchablePatch(build: InstalledBuild): void {
     requirePatch(patchIntact(managedDir(build), build.patch), '补丁损坏或缺少校验记录，请修复或移除补丁');
   } else if (build.variant !== 'Shipping') {
     checkManualPatches(build.installDir);
+    v2.checkLua(build);
   }
 }
 
@@ -277,7 +286,7 @@ async function unpack(zip: string, work: string, files: Files): Promise<string> 
 
 export function assertRecovered(root: string, patch?: InstalledPatch): void {
   if (patch?.signed) {
-    requirePatch(v2.ready(root, patch), '代码补丁事务未恢复，请重启 Hub');
+    requirePatch(v2.ready(root, patch), '代码补丁事务未恢复，请重启 Hub。若备份或标记缺失，请重新同步目录版整包');
     return;
   }
   requirePatch(!fs.lstatSync(path.join(root, TRANSACTION), { throwIfNoEntry: false }),
@@ -290,7 +299,8 @@ export function recoverSwap(build: InstalledBuild): void {
   const stat = fs.lstatSync(txn, { throwIfNoEntry: false });
   if (!stat) return;
   requirePatch(stat.isDirectory(), '补丁事务目录异常');
-  if (v2.recover(build)) return;
+  // V2 标记缺失时交给签名整包恢复，不能按旧版 transaction.json 处理。
+  if (v2.recover(build) || build.patch?.signed) return;
   const live = liveDirectory(build.installDir);
   const old = path.join(txn, 'old');
   const pending = path.join(txn, 'next');
@@ -355,12 +365,42 @@ function discard(work: string): void {
   }
 }
 
+export function needsBaseRecovery(build: InstalledBuild): boolean {
+  if (!build.patch?.signed) return false;
+  if (build.syncIncomplete || !v2.ready(build.installDir, build.patch)) return true;
+  try {
+    checkBase(readBase(build), build.patch);
+    liveDirectory(build.installDir);
+    return false;
+  } catch { return true; }
+}
+
+export async function prepareBaseRecovery(build: InstalledBuild, config: MinioConfig, prefix: string) {
+  requirePatch(build.patch?.signed, '缺少已签名的安装记录');
+  const fetch = async (name: string, limit: number) => {
+    const key = [prefix, build.variant, build.version, name].join('/');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of await getObjectStream(config, key)) {
+      size += chunk.length;
+      requirePatch(size <= limit, '远端基包清单过大');
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  };
+  const version = await fetch('version.txt', 16384);
+  const checksums = await fetch('checksums.txt', 64 * 1024 * 1024);
+  checkBase(parseBase(build, version, checksums), build.patch);
+  const restore = v2.validateRecovery(build, checksums);
+  return () => restore(version);
+}
+
 export function removePatch(build: InstalledBuild, commit: Commit): void {
   requirePatch(build.patch, '当前未安装补丁');
   assertRecovered(build.installDir, build.patch);
   if (build.patch.signed) {
     checkBase(readBase(build), build.patch);
-    managedDir(build, true);
+    if (fs.lstatSync(path.join(build.installDir, PAKS, MANAGED), { throwIfNoEntry: false })) managedDir(build, true);
     return v2.swap(build, commit);
   }
   // 整个 Paks 已缺失时只需撤销记录，允许随后同步整包。

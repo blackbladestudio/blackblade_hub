@@ -191,6 +191,24 @@ test('签名版从旧四件套迁移，复用资源，累计升级撤下旧文�
   await assert.rejects(f.check(),/拒绝降级/);
 });
 
+test('零下载签名撤回能移除 V1 或混合 V2 的全部覆盖，撤回后仍可更新', async t => {
+  const f = signedFixture(t);
+  await f.install(f.legacy());
+  for (const n of [2, 4]) {
+    const ptr = f.publish(n, []);
+    assert.equal((await f.check()).latest.size, 0);
+    await f.install(ptr);
+    patch.assertLaunchablePatch(f.build);
+    assert.equal(fs.existsSync(f.live), false);
+    assert.equal(fs.existsSync(f.file('Lua')), false);
+    assert.equal(fs.readFileSync(f.file('Win64'), 'utf8'), 'original-Win64');
+    assert.equal(fs.readFileSync(f.file('AngelScript'), 'utf8'), 'original-AngelScript');
+    if (n === 2) await f.install(f.publish(3, ['AngelScript','Content','Lua','Win64']));
+  }
+  f.remove();
+  patch.assertLaunchablePatch(f.build);
+});
+
 test('签名、基包、路径、回放均严格校验，不能回退到旧协议', async t => {
   const f = signedFixture(t);
   f.legacy();
@@ -461,6 +479,88 @@ function remoteBase(f, t) {
   t.mock.method(minio, 'getBuilds', async () => ({ builds: [build] }));
   t.mock.method(mc, 'mcListObjects', async () => objects);
   return { build, launcher, toc, checksums };
+}
+
+test('未登记的 Lua 即使不在目标组件中也阻止检查、安装、启动及整包清理', async t => {
+  const f = signedFixture(t);
+  const { build, launcher } = remoteBase(f, t);
+  const ptr = f.publish(2, ['AngelScript']);
+  const stray = f.file('Lua');
+  fs.mkdirSync(path.dirname(stray), { recursive: true });
+  fs.writeFileSync(stray, 'manual');
+  await assert.rejects(f.check(), /Lua 覆盖冲突.*View.lua/);
+  await assert.rejects(f.install(ptr), /Lua 覆盖冲突/);
+  assert.throws(() => patch.assertLaunchablePatch(f.build), /Lua 覆盖冲突/);
+  fs.renameSync(stray, path.join(f.root, 'saved.lua'));
+  await f.install(ptr);
+  manager.saveState({ installed: { Test: f.build }, installBaseDir: f.root });
+  fs.writeFileSync(stray, 'manual');
+  assert.throws(() => patch.assertLaunchablePatch(f.build), /Lua 覆盖冲突/);
+  await assert.rejects(manager.syncBuild(build, config, launcher, null), /Lua 覆盖冲突/);
+  assert.equal(fs.readFileSync(stray, 'utf8'), 'manual');
+  assert.equal(manager.loadState().installed.Test.patch.version, '2.4.10.2');
+});
+
+for (const damage of ['checksums.txt', 'version.txt', paks, '.hub-patch-swap', '.hub-patch-swap/v2']) {
+  test('签名补丁损坏可通过整包校验恢复并保留存档 ' + damage, async t => {
+    const f = signedFixture(t);
+    const { build, launcher } = remoteBase(f, t);
+    const prefix = build.objectKey;
+    const sums = fs.readFileSync(path.join(f.dir, 'checksums.txt'));
+    const objects = () => [...f.keys].filter(([k]) => k.startsWith(prefix))
+      .map(([key, data]) => ({ key, size: data.length }));
+    mc.mcListObjects.mock.mockImplementation(async () => objects());
+    await f.install(f.publish(2, ['Content','AngelScript','Win64','Lua']));
+    manager.saveState({ installed: { Test: f.build }, installBaseDir: f.root });
+    const save = path.join(f.dir, 'ZionGame/Saved/SaveGames/player.sav');
+    fs.mkdirSync(path.dirname(save), { recursive: true });
+    fs.writeFileSync(save, 'progress');
+    fs.renameSync(path.join(f.dir, damage), path.join(f.root, 'damaged'));
+    assert.throws(() => patch.assertLaunchablePatch(f.build));
+    const sync = () => manager.syncBuild(build, config, launcher, null);
+    // 同名基包已替换时不得改写本地安装记录。
+    if (damage === 'checksums.txt') {
+      await assert.rejects(sync(), /校验清单不匹配/);
+      assert.equal(manager.loadState().installed.Test.syncIncomplete, undefined);
+      assert.equal(fs.readFileSync(f.file('Win64'), 'utf8'), 'Win64-2');
+    }
+    f.keys.set(prefix + 'checksums.txt', sums);
+    if (damage === '.hub-patch-swap') {
+      const key = prefix + 'ZionGame/Script/UI/View.as';
+      const original = f.keys.get(key);
+      f.keys.set(key, Buffer.from('other'));
+      await assert.rejects(sync(), /基包原件已变化/);
+      assert.equal(manager.loadState().installed.Test.syncIncomplete, true);
+      assert.equal(manager.loadState().installed.Test.patch.version, '2.4.10.2');
+      assert.throws(() => manager.launchBuild('Test'), /整包同步未完成/);
+      f.keys.set(key, original);
+    }
+    const [status] = await manager.forceCheckUpdates(config, launcher, {variant:'Test'});
+    assert.ok(status.needsSync);
+    let interrupted = damage === '.hub-patch-swap';
+    t.mock.method(mc, 'mcMirror', async () => {
+      assert.equal(manager.loadState().installed.Test.syncIncomplete, true);
+      assert.equal(fs.existsSync(f.file('Lua')), false);
+      assert.equal(fs.readFileSync(f.file('Win64'), 'utf8'), 'original-Win64');
+      if (interrupted) { interrupted = false; throw Error('mirror interrupted'); }
+      for (const {key} of objects()) {
+        const file = path.join(f.dir, key.slice(prefix.length));
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, f.keys.get(key));
+      }
+    });
+    if (interrupted) {
+      await assert.rejects(sync(), /mirror interrupted/);
+      assert.throws(() => manager.launchBuild('Test'), /整包同步未完成/);
+    }
+    const restored = await sync();
+    assert.equal(restored.syncIncomplete, undefined);
+    assert.equal(restored.patch, undefined);
+    assert.equal(fs.existsSync(f.live), false);
+    assert.equal(fs.readFileSync(save, 'utf8'), 'progress');
+    assert.equal(fs.readFileSync(f.file('AngelScript'), 'utf8'), 'original-AngelScript');
+    patch.assertLaunchablePatch(restored);
+  });
 }
 
 test('同步中断后禁止启动和重装补丁，重试按远端摘要修复同大小混版文件', async t => {

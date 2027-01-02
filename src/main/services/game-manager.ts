@@ -4,7 +4,7 @@ import { app, BrowserWindow } from 'electron';
 import { spawn, execFile, execSync } from 'child_process';
 import { promisify } from 'node:util';
 import * as patches from './game-patch';
-import { ensureBackups, baseStats } from './game-patch-v2';
+import { ensureBackups, baseStats, checkLua, checkLuaDirectory } from './game-patch-v2';
 import extract from 'extract-zip';
 import type {
   LauncherState,
@@ -180,11 +180,25 @@ async function beginSync(variant: GameVariant, installDir: string, config: Minio
   const state = loadState();
   const build = state.installed[variant];
   const current = build && !path.relative(build.installDir, installDir);
-  patches.assertRecovered(installDir, current ? build.patch : undefined);
+  const repair = current && patches.needsBaseRecovery(build);
+  if (!repair) patches.assertRecovered(installDir, current ? build.patch : undefined);
   if (variant !== 'Shipping') patches.checkManualPatches(installDir, !!(current && build.patch));
-  if (!current) return false;
+  if (!current) {
+    if (variant !== 'Shipping' && fs.existsSync(installDir)) checkLuaDirectory(installDir);
+    return false;
+  }
+  if (!repair && variant !== 'Shipping') checkLua(build);
   if (build.patch?.signed) {
     const root = /^(.+\/Win64)\//.exec(key);
+    if (repair) {
+      if (!root || !key.endsWith('/')) throw new Error('请使用目录版整包恢复签名补丁');
+      const restore = await patches.prepareBaseRecovery(build, config, root[1]);
+      await requireIdle(variant, installDir);
+      // 先持久化不可启动状态。保留安装 ID，补备份或撤销途中退出时可以重试。
+      state.installed[variant] = { ...build, syncIncomplete: true };
+      saveState(state);
+      restore();
+    }
     if (root) await ensureBackups(build, config, root[1]);
     await requireIdle(variant, installDir);
   }
@@ -193,9 +207,9 @@ async function beginSync(variant: GameVariant, installDir: string, config: Minio
     saveState(state);
   };
   // 补丁撤下与中断标记一起提交。撤下失败且尚未改写整包时保留原状态。
-  if (build.patch) patches.removePatch(build, markIncomplete);
+  if (build.patch) patches.removePatch(repair ? { ...build, syncIncomplete: false } : build, markIncomplete);
   else if (!build.syncIncomplete) markIncomplete();
-  return !!build.syncIncomplete;
+  return !!build.syncIncomplete || !!repair;
 }
 
 function emitProgress(win: BrowserWindow | null, progress: DownloadProgress): void {
@@ -425,7 +439,8 @@ async function installDirectoryBuild(
 
   emitLog(win, 'info', `[launcher] 远端 ${totalFiles} 个文件，共 ${formatBytes(totalSize)}；需同步 ${syncPlan.length} 个文件，${formatBytes(needSyncBytes)}`);
 
-  const removed = cleanupExtraFiles(remoteObjects, installDir, prefix, excludePatterns, localFiles);
+  const removed = cleanupExtraFiles(remoteObjects, installDir, prefix,
+    [...(excludePatterns ?? []), 'ZionGame/Saved/SaveGames/*', 'ZionGame/Saved/Config/*'], localFiles);
   if (removed > 0) {
     emitLog(win, 'info', `[launcher] 清理了 ${removed} 个多余本地文件`);
   }
@@ -1450,7 +1465,10 @@ export async function forceCheckUpdates(
         const installDir = path.join(launcherConfig.installDir, variant);
         // 本地目录只走一次盘，文件数统计与同步计划共用
         const localStatMap = buildLocalStatMap(installDir);
-        if (installed.patch?.signed && !path.relative(installed.installDir, installDir)) baseStats(installed, localStatMap);
+        if (installed.patch?.signed && !path.relative(installed.installDir, installDir)) {
+          if (patches.needsBaseRecovery(installed)) needsSync = true;
+          else baseStats(installed, localStatMap);
+        }
         localFileCount = localStatMap.size;
 
         const syncPlan = buildSyncPlan(remoteObjects, installDir, prefix, localStatMap);
@@ -1490,7 +1508,6 @@ export async function forceCheckUpdates(
     let patchError: string | undefined;
     if (installed && variant !== 'Shipping' && !installed.syncIncomplete) {
       if (changing === variant) throw new Error('正在修改游戏文件，请稍后校验');
-      patches.assertRecovered(installed.installDir, installed.patch);
       try {
         await patches.verifyPatch(installed);
       } catch (error) {
